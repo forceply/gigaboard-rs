@@ -184,6 +184,86 @@ def verify_grid_geometry(app, window, report, key_name):
     assert len(positions) == 64, "real grid overlapped squares"
     report[key_name] = snap
 
+def matching_window(candidate, pid, cells):
+    """Bind X11 geometry to the actual same-process semantic 64-cell grid."""
+    if candidate.get("pid") != pid or not cells or len(cells) != 64:
+        return False
+    if "geometry" not in candidate:
+        return False
+    x, y, width, height = candidate["geometry"]
+    if width <= 0 or height <= 0:
+        return False
+    for cell in cells:
+        sx, sy, sw, sh = cell["screen"]
+        wx, wy, ww, wh = cell["window"]
+        if min(sw, sh, ww, wh) < 16 or abs(sw - ww) > 2 or abs(sh - wh) > 2:
+            return False
+        if not (-2 <= wx and -2 <= wy and wx + ww <= width + 2 and wy + wh <= height + 2):
+            return False
+        if abs(sx - wx - x) > 2 or abs(sy - wy - y) > 2:
+            return False
+    return True
+
+
+def discover_window(child, app, output, name):
+    # A window title can arrive after native accessibility initialization, or
+    # be absent under bare Xvfb. Do not use arbitrary first-listed windows:
+    # enumerate visible PID-owned candidates and independently bind all real
+    # cell geometry to their screen origin. Keep diagnostic receipts even on
+    # failure; the existing screenshot/color/interaction checks still apply.
+    search = subprocess.run(
+        ["xdotool", "search", "--onlyvisible", "--pid", str(child.pid)],
+        capture_output=True, text=True, timeout=12,
+    )
+    report = {"pid": child.pid, "search_returncode": search.returncode,
+              "search_stderr": search.stderr, "windows": [], "matching": []}
+    path = output / f"{name}-window-discovery.json"
+    try:
+        assert search.returncode in (0, 1), f"X11 discovery failed: {search.stderr}"
+        for window in sorted(set(search.stdout.split())):
+            item = {"id": window}
+            report["windows"].append(item)
+            try:
+                item["pid"] = int(command("xdotool", "getwindowpid", window))
+                # Title is descriptive evidence only; unset title must not
+                # prevent geometry/provenance validation.
+                title = subprocess.run(["xdotool", "getwindowname", window],
+                                       capture_output=True, text=True, timeout=12)
+                item["title"] = title.stdout.strip()
+                item["title_returncode"] = title.returncode
+                item["title_stderr"] = title.stderr
+                g = dict(line.split("=", 1) for line in command(
+                    "xdotool", "getwindowgeometry", "--shell", window
+                ).splitlines() if "=" in line)
+                item["geometry"] = [int(g[k]) for k in ("X", "Y", "WIDTH", "HEIGHT")]
+            except (subprocess.SubprocessError, ValueError, KeyError) as exc:
+                item["error"] = str(exc)
+        assert app.get_process_id() == child.pid
+        report["atspi_app_name"] = app.get_name()
+        cells, _ = grid(app)
+        geometry = []
+        for node, _, _ in cells.values():
+            component = node.get_component_iface()
+            assert component is not None, "native cell geometry missing"
+            item = {}
+            for label, coord in (("screen", Atspi.CoordType.SCREEN),
+                                 ("window", Atspi.CoordType.WINDOW)):
+                rect = component.get_extents(coord)
+                item[label] = [rect.x, rect.y, rect.width, rect.height]
+            geometry.append(item)
+        report["cell_geometry"] = geometry
+        report["matching"] = [c["id"] for c in report["windows"]
+                              if matching_window(c, child.pid, geometry)]
+        assert len(report["matching"]) == 1, f"expected unique PID/grid geometry window, saw {report['matching']}"
+        report["selected"] = report["matching"][0]
+        return report["selected"]
+    except (AssertionError, GLib.Error, RuntimeError) as exc:
+        report["failure"] = str(exc)
+        raise
+    finally:
+        path.write_text(json.dumps(report, indent=2) + "\n")
+
+
 def start(binary, output, name, fen=None):
     log = output / f"{name}.log"
     args = [str(binary), "--audit"]
@@ -193,12 +273,8 @@ def start(binary, output, name, fen=None):
         child = subprocess.Popen(args, stdout=file, stderr=subprocess.STDOUT)
     try:
         app = probe_until(lambda: app_for(child), "native AT-SPI PID", child, timeout=25)
-        windows = probe_until(lambda: subprocess.run(["xdotool","search","--all","--onlyvisible",
-                            "--pid",str(child.pid),"--name","^GigaBoard Rust · GPUI prototype$"],
-                            capture_output=True,text=True).stdout.split(), "exact titled real X11 app window", child)
-        assert len(windows)==1, f"expected one titled native app window, saw {windows}"
-        window=windows[0]
-        assert command("xdotool","getwindowname",window)=="GigaBoard Rust · GPUI prototype"
+        window = probe_until(lambda: discover_window(child, app, output, name),
+                             "unique PID and semantic-grid geometry X11 window", child, timeout=25)
         command("xdotool","windowraise",window,"windowfocus","--sync",window)
         probe_until(lambda: len(grid(app)[0]) == 64, "64 real semantic squares", child)
         return child, app, window, log
