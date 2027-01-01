@@ -14,6 +14,7 @@ pub struct FrameProbe {
     moved: [u8; 96],
     started: Instant,
     cold_window_callback_ms: Option<f64>,
+    startup_callback_retries: u8,
     step: usize,
     valid: bool,
     model: [Vec<f64>; 3],
@@ -41,6 +42,7 @@ impl FrameProbe {
             moved,
             started,
             cold_window_callback_ms: None,
+            startup_callback_retries: 0,
             step: 0,
             valid: true,
             model: std::array::from_fn(|_| Vec::with_capacity(ITERATIONS)),
@@ -48,9 +50,25 @@ impl FrameProbe {
         }
     }
 
-    pub fn record_first_frame(&mut self, serial: u64) {
-        self.valid &= serial > 0;
+    /// The pinned native GPUI scheduler dispatches next-frame callbacks
+    /// before drawing the upcoming frame. A constructor callback can precede
+    /// the first real view render. Wait boundedly; do not record a callback
+    /// without a rendered view as startup or a performance pass.
+    pub fn record_first_observed_frame(&mut self, serial: u64) -> bool {
+        if serial == 0 {
+            return false;
+        }
         self.cold_window_callback_ms = Some(self.started.elapsed().as_secs_f64() * 1000.);
+        true
+    }
+
+    pub fn retry_startup_callback(&mut self) -> bool {
+        if self.startup_callback_retries >= 3 {
+            self.valid = false;
+            return false;
+        }
+        self.startup_callback_retries += 1;
+        true
     }
 
     pub fn finished(&self) -> bool {
@@ -101,7 +119,7 @@ impl FrameProbe {
                 json!({
                     "workflow": phases[i], "iterations": self.rendered[i].len(),
                     "model_plus_board96_ms": stats(&self.model[i], valid),
-                    "action_to_post_render_callback_ms": stats(&self.rendered[i], valid)
+                    "action_to_later_frame_callback_after_observed_render_ms": stats(&self.rendered[i], valid)
                 })
             })
             .collect();
@@ -112,11 +130,13 @@ impl FrameProbe {
             "mode": "native-render-callback", "board_count": 1,
             "viewport": [f32::from(viewport.width), f32::from(viewport.height)],
             "dpi_scale": dpi, "warmup_cycles": WARMUP, "iterations": ITERATIONS,
-            "startup_to_first_render_callback_ms": self.cold_window_callback_ms,
-            "actions": (WARMUP + ITERATIONS) * 3,
+            "startup_to_first_observed_render_callback_ms": self.cold_window_callback_ms,
+            "startup_callback_retries": self.startup_callback_retries,
+            "actions": self.step,
+            "requested_actions": (WARMUP + ITERATIONS) * 3,
             "final_board96_sha256": format!("{:x}", Sha256::digest(final_board)),
             "semantic_parity": valid, "workflows": workflows,
-            "limitations": "Synthetic model actions, not OS GUI input; callback after GPUI rendering, not physical presentation. Actual native keyboard/pointer/drag and AX workflows separate. No idle/RSS claim."
+            "limitations": "Synthetic model actions, not OS GUI input; callback at later native frame signal after verified view render, including frame scheduling; not pure paint or physical presentation. Actual native keyboard/pointer/drag and AX workflows separate. No idle/RSS claim."
         })
     }
 }
@@ -129,4 +149,38 @@ fn stats(samples: &[f64], valid: bool) -> Value {
     let percentile =
         |p: f64| sorted[((p * sorted.len() as f64).ceil() as usize).clamp(1, sorted.len()) - 1];
     json!({"samples_ms":samples,"admitted":true,"p50_ms":percentile(0.5),"p95_ms":percentile(0.95),"p99_ms":percentile(0.99)})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FrameProbe;
+    use gigaboard_rs::BoardModel;
+    use std::time::Instant;
+
+    #[test]
+    fn constructor_callback_before_first_render_is_not_a_sample() {
+        let model = BoardModel::startpos();
+        let mut probe = FrameProbe::new(&model, Instant::now());
+        assert!(!probe.record_first_observed_frame(0));
+        assert!(probe.cold_window_callback_ms.is_none());
+        assert!(probe.retry_startup_callback());
+        assert!(probe.record_first_observed_frame(1));
+        assert!(probe.cold_window_callback_ms.is_some());
+        assert!(probe.valid);
+        assert_eq!(probe.step, 0);
+    }
+
+    #[test]
+    fn persistent_missing_render_rejects_instead_of_admitting_samples() {
+        let model = BoardModel::startpos();
+        let mut probe = FrameProbe::new(&model, Instant::now());
+        for _ in 0..3 {
+            assert!(!probe.record_first_observed_frame(0));
+            assert!(probe.retry_startup_callback());
+        }
+        assert!(!probe.retry_startup_callback());
+        assert!(!probe.valid);
+        assert!(probe.cold_window_callback_ms.is_none());
+        assert_eq!(probe.step, 0);
+    }
 }

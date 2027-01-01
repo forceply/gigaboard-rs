@@ -117,6 +117,12 @@ impl Render for Ghost {
     }
 }
 
+#[derive(Clone, Copy)]
+enum FocusIntent {
+    Promotion(u8, u8),
+    Board(u8),
+}
+
 struct NativeBoard {
     audit: bool,
     render_serial: u64,
@@ -219,10 +225,30 @@ impl NativeBoard {
     }
 
     fn start_frame_probe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(probe) = &mut self.frame_probe {
-            probe.record_first_frame(self.render_serial);
+        let Some(probe) = &mut self.frame_probe else {
+            return;
+        };
+        if probe.record_first_observed_frame(self.render_serial) {
+            self.frame_probe_next(window, cx);
+        } else if probe.retry_startup_callback() {
+            cx.notify();
+            let weak = cx.weak_entity();
+            window.on_next_frame(move |window, cx| {
+                let _ = weak.update(cx, |this, cx| this.start_frame_probe(window, cx));
+            });
+        } else {
+            // Return an explicitly failed receipt; the actual test gate
+            // rejects this instead of waiting forever or emitting timings.
+            println!(
+                "{}",
+                probe.report(
+                    self.model.board96().expect("start board"),
+                    window.viewport_size(),
+                    window.scale_factor()
+                )
+            );
+            cx.quit();
         }
-        self.frame_probe_next(window, cx);
     }
 
     fn frame_probe_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -256,6 +282,43 @@ impl NativeBoard {
         });
     }
 
+    fn schedule_observed_focus(
+        weak: WeakEntity<Self>,
+        baseline: u64,
+        intent: FocusIntent,
+        attempts: u8,
+        window: &mut Window,
+    ) {
+        window.on_next_frame(move |window, cx| {
+            let again = weak.clone();
+            let _ = weak.update(cx, |this, cx| {
+                let handle = match intent {
+                    FocusIntent::Promotion(from, to) if this.pending == Some((from, to)) => {
+                        this.choice_focus[0].clone()
+                    }
+                    FocusIntent::Board(square)
+                        if this.pending.is_none() && this.model.focused_square() == square =>
+                    {
+                        this.square_focus[usize::from(square)].clone()
+                    }
+                    _ => return, // obsolete promotion/restore request
+                };
+                if this.render_serial > baseline {
+                    handle.focus(window, cx);
+                    this.audit_state("focus", "rendered focus restored");
+                    cx.notify();
+                } else if attempts < 3 {
+                    cx.notify();
+                    Self::schedule_observed_focus(again, baseline, intent, attempts + 1, window);
+                } else {
+                    this.message = "Native focus restoration unavailable".into();
+                    this.audit_state("focus", "focus request failed");
+                    cx.notify();
+                }
+            });
+        });
+    }
+
     fn focus_model_square(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.square_focus[usize::from(self.model.focused_square())].focus(window, cx);
         self.audit_state("focus", "focused");
@@ -265,6 +328,7 @@ impl NativeBoard {
     fn status(
         &mut self,
         action: std::result::Result<BoardAction, impl std::fmt::Debug>,
+        focus_now: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -278,9 +342,16 @@ impl NativeBoard {
             Ok(BoardAction::Deselected) => "Selection cleared".into(),
             Ok(BoardAction::PromotionRequired { from, to }) => {
                 self.pending = Some((from, to));
-                let focus = self.choice_focus[0].clone();
-                // Only move focus after the real promotion controls exist.
-                window.on_next_frame(move |window, cx| focus.focus(window, cx));
+                // on_next_frame is delivered ahead of the upcoming draw
+                // on this pinned native scheduler. Require an observed new
+                // view render so the promotion controls actually exist.
+                Self::schedule_observed_focus(
+                    cx.weak_entity(),
+                    self.render_serial,
+                    FocusIntent::Promotion(from, to),
+                    0,
+                    window,
+                );
                 "Choose promotion piece".into()
             }
             Ok(BoardAction::Rejected) => "Illegal move".into(),
@@ -288,7 +359,7 @@ impl NativeBoard {
             Err(_) => "Move rejected".into(),
         };
         self.audit_state("action", &self.message);
-        if self.pending.is_none() {
+        if focus_now && self.pending.is_none() {
             self.focus_model_square(window, cx);
         }
         cx.notify();
@@ -300,7 +371,7 @@ impl NativeBoard {
         }
         let _ = self.model.focus_square(square);
         let action = self.model.select_square(square);
-        self.status(action, window, cx);
+        self.status(action, true, window, cx);
         self.audit_state("select", &self.message);
     }
 
@@ -310,7 +381,7 @@ impl NativeBoard {
         }
         let _ = self.model.focus_square(to);
         let action = self.model.attempt_move(from, to, None);
-        self.status(action, window, cx);
+        self.status(action, true, window, cx);
         self.audit_state("drag-drop", &self.message);
     }
 
@@ -325,12 +396,12 @@ impl NativeBoard {
         };
         if let Some(choice) = choice {
             let action = self.model.attempt_move(from, to, Some(choice));
-            self.status(action, window, cx);
+            self.status(action, false, window, cx);
         } else {
             self.model.cancel_selection();
             let _ = self.model.focus_square(from);
             self.message = "Promotion cancelled".into();
-            self.focus_model_square(window, cx);
+            cx.notify();
         }
         self.audit_state("promotion", &self.message);
         if self.pending.is_none() {
@@ -338,14 +409,13 @@ impl NativeBoard {
             // promotion focus trap existed. Restore native focus after the
             // real board has been reattached, guarding a stale request.
             let square = self.model.focused_square();
-            let weak = cx.weak_entity();
-            window.on_next_frame(move |window, cx| {
-                let _ = weak.update(cx, |this, cx| {
-                    if this.pending.is_none() && this.model.focused_square() == square {
-                        this.focus_model_square(window, cx);
-                    }
-                });
-            });
+            Self::schedule_observed_focus(
+                cx.weak_entity(),
+                self.render_serial,
+                FocusIntent::Board(square),
+                0,
+                window,
+            );
         }
     }
 
@@ -594,7 +664,7 @@ impl NativeBoard {
         let targets = self.model.legal_targets();
         let mut board = div().id("chessboard").role(Role::Grid).accessibility_id("chessboard")
             .aria_label("Chessboard").aria_row_count(8).aria_column_count(8)
-            .aria_description("Arrow keys explore squares. Enter or Space selects and moves. Escape clears selection.")
+            .aria_description(format!("{} at bottom. Arrow keys explore squares. Enter or Space selects and moves. Escape clears selection.", match self.model.orientation() { Orientation::White => "White", Orientation::Black => "Black" }))
             .flex().flex_col().flex_none().size(px(side * 8.));
         for row in 0..8u8 {
             // Use the raw rank for the parent identity so flipping reorders

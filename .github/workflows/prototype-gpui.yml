@@ -88,7 +88,7 @@ jobs:
           assert report["actions"] == 330 and len(report["workflows"]) == 3
           for workflow in report["workflows"]:
               assert workflow["iterations"] == 100
-              for phase in ["model_plus_board96_ms", "action_to_post_render_callback_ms"]:
+              for phase in ["model_plus_board96_ms", "action_to_later_frame_callback_after_observed_render_ms"]:
                   assert workflow[phase]["admitted"] and len(workflow[phase]["samples_ms"]) == 100
           Path("evidence/frame-probe.json").write_text(json.dumps(report, indent=2) + "\n")
           PY

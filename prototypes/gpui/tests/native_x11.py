@@ -110,9 +110,31 @@ def button(app, name):
 def key(*keys):
     command("xdotool", "key", "--clearmodifiers", *keys)
 
-def screen(window, output):
-    command("import", "-window", window, output)
-    assert output.stat().st_size > 1000
+def screen(window, output, *, initial_grid=None):
+    # AT-SPI tree publication can precede the first visible GPU frame.
+    # Never treat a captured black/blank window as visual evidence; allow a
+    # bounded real presentation delay and require actual varied pixels. The
+    # initial screenshot also independently requires the two expected empty
+    # square colors at native semantic cell geometry.
+    deadline=time.monotonic()+10
+    reason="not captured"
+    while time.monotonic()<deadline:
+        command("import", "-window", window, output)
+        with Image.open(output) as image:
+            rgb=image.convert("RGB")
+            colors=rgb.getcolors(maxcolors=32)
+            varied=colors is None or len(colors)>=24
+            checks=[]
+            if initial_grid:
+                for square, expected in (("A3",(118,150,86)),("A4",(238,238,210))):
+                    x,y,w,h=initial_grid["squares"][square]["bounds"]
+                    actual=rgb.getpixel((x+w//2,y+h//2))
+                    checks.append((square,actual,expected,all(abs(a-b)<=15 for a,b in zip(actual,expected))))
+            reason=f"{rgb.size}, colors={'>32' if colors is None else len(colors)}, board-colors={checks}"
+            if output.stat().st_size>1000 and varied and all(c[3] for c in checks):
+                return
+        time.sleep(.2)
+    raise AssertionError(f"Native rendered window never became nonblank with required board pixels: {reason}")
 
 def focus_pixels(app, square, screenshot):
     x,y,w,h=snapshot(app)["squares"][square]["bounds"]
@@ -171,9 +193,13 @@ def start(binary, output, name, fen=None):
         child = subprocess.Popen(args, stdout=file, stderr=subprocess.STDOUT)
     try:
         app = probe_until(lambda: app_for(child), "native AT-SPI PID", child, timeout=25)
-        window = probe_until(lambda: subprocess.run(["xdotool","search","--onlyvisible","--pid",str(child.pid)],
-                           capture_output=True,text=True).stdout.split(), "real X11 window", child)[0]
-        command("xdotool","windowfocus","--sync",window)
+        windows = probe_until(lambda: subprocess.run(["xdotool","search","--all","--onlyvisible",
+                            "--pid",str(child.pid),"--name","^GigaBoard Rust · GPUI prototype$"],
+                            capture_output=True,text=True).stdout.split(), "exact titled real X11 app window", child)
+        assert len(windows)==1, f"expected one titled native app window, saw {windows}"
+        window=windows[0]
+        assert command("xdotool","getwindowname",window)=="GigaBoard Rust · GPUI prototype"
+        command("xdotool","windowraise",window,"windowfocus","--sync",window)
         probe_until(lambda: len(grid(app)[0]) == 64, "64 real semantic squares", child)
         return child, app, window, log
     except BaseException:
@@ -195,7 +221,7 @@ def standard(binary, output, report):
         checks = report["checks"]
         verify_grid_geometry(app, window, report, "standard_grid")
         assert position(app, "E2", "E2 white pawn") and position(app, "E4", "E4 empty")
-        screen(window, output/"standard.png")
+        screen(window, output/"standard.png", initial_grid=report["standard_grid"])
         before = probe_until(lambda:event_hash(log, "initial"), "initial board hash", child)
         # Pointer selection must have a selected mark but no permanent
         # keyboard-navigation ring; source is unchanged.

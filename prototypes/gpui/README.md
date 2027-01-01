@@ -44,8 +44,12 @@ desktop session.
 A synthetic frame probe uses common starting position, explicit selection
 e2, move e2e4, exact Board96, then undo/Board96 for 10 warmup and 100 measured
 cycles, each action in a distinct native render callback. It records separate
-model+Board96 time and action-to-post-render-callback time, requiring a new
-view render serial and exact endpoint before admitting percentiles. This is
+model+Board96 time and action-to-later-native-frame-callback-after-observed-view-render
+time, requiring an actual new view render serial and exact endpoint before
+admitting percentiles. The pinned GPUI native scheduler calls queued
+next-frame callbacks before the upcoming draw, so this interval includes
+frame scheduling; it is not pure paint time. The initial callback may
+precede first render and is retried at most three times before rejection. This is
 **not physical frame presentation, OS input latency, a multi-board benchmark,
 startup-to-visible timing, RSS, or an established superiority claim**. Match
 host/backend/viewport/work and phase definitions before comparing adapters.
