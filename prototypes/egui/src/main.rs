@@ -57,7 +57,7 @@ impl eframe::App for Demo {
                     .min(ui.available_height() - 54.0)
                     .clamp(128.0, 700.0);
                 self.widget.show(ui, &mut self.model, side);
-                self.widget.show_status(ui);
+                self.widget.show_status(ui, &self.model);
             });
         });
         if let Some((started, passes)) = &mut self.smoke {

@@ -47,7 +47,7 @@ fn make_harness(count: usize, ppp: f32, theme: Theme, contrast: bool) -> Harness
                         for (model, widget) in chunk {
                             ui.vertical(|ui| {
                                 widget.show(ui, model, side);
-                                widget.show_status(ui);
+                                widget.show_status(ui, model);
                             });
                         }
                     });

@@ -77,7 +77,7 @@ impl BoardWidget {
             restore_focus: false,
             navigation_active: false,
             promotion_return_nav: false,
-            status: "White to move".into(),
+            status: "Board ready".into(),
             action_count: 0,
             last_action: None,
         }
@@ -117,16 +117,9 @@ impl BoardWidget {
                         format!("Selected {}", model.square_label(square))
                     }
                     BoardAction::Deselected => "Selection cleared".into(),
-                    BoardAction::Moved { from, to, .. } => format!(
-                        "Played {} to {}. {} to move.",
-                        square_name(from),
-                        square_name(to),
-                        if model.side_to_move() == Color::White {
-                            "White"
-                        } else {
-                            "Black"
-                        }
-                    ),
+                    BoardAction::Moved { from, to, .. } => {
+                        format!("Played {} to {}.", square_name(from), square_name(to))
+                    }
                     BoardAction::PromotionRequired { from, to } => {
                         self.promotion = Some((from, to));
                         self.promotion_focus_pending = true;
@@ -282,7 +275,7 @@ impl BoardWidget {
                     cells.ctx().memory_mut(|m| m.request_focus(id));
                     cells.ctx().request_repaint();
                 }
-                let is_dark = (sq % 8 + sq / 8) % 2 == 0;
+                let is_dark = (sq % 8 + sq / 8).is_multiple_of(2);
                 let painter = cells.painter();
                 painter.rect_filled(
                     cell,
@@ -314,10 +307,10 @@ impl BoardWidget {
                         );
                     }
                 }
-                if self.drag != Some(sq) {
-                    if let Some(piece) = model.piece_at(sq) {
-                        paint_piece(&cells, cell.shrink(square_size * 0.025), piece);
-                    }
+                if self.drag != Some(sq)
+                    && let Some(piece) = model.piece_at(sq)
+                {
+                    paint_piece(&cells, cell.shrink(square_size * 0.025), piece);
                 }
                 // Focus marker only while keyboard/accessibility focus is actually
                 // on the board; last move and selection are distinct overlays.
@@ -422,17 +415,17 @@ impl BoardWidget {
                 grid.ctx().request_repaint();
             }
         }
-        if let Some(sq) = self.drag {
-            if let (Some(piece), Some(pointer)) = (
+        if let Some(sq) = self.drag
+            && let (Some(piece), Some(pointer)) = (
                 model.piece_at(sq),
                 grid.ctx().input(|i| i.pointer.interact_pos()),
-            ) {
-                paint_piece(
-                    &grid,
-                    Rect::from_center_size(pointer, Vec2::splat(square_size)),
-                    piece,
-                );
-            }
+            )
+        {
+            paint_piece(
+                &grid,
+                Rect::from_center_size(pointer, Vec2::splat(square_size)),
+                piece,
+            );
         }
         // Coordinate labels are decorative (each cell already has its full
         // coordinate and occupant in the accessible name).
@@ -443,7 +436,7 @@ impl BoardWidget {
                 egui::Align2::RIGHT_BOTTOM,
                 char::from(b'a' + sq % 8),
                 egui::FontId::proportional((square_size * 0.18).clamp(8.0, 14.0)),
-                if (sq % 8 + sq / 8) % 2 == 0 {
+                if (sq % 8 + sq / 8).is_multiple_of(2) {
                     self.palette.coordinate_dark
                 } else {
                     self.palette.coordinate_light
@@ -457,7 +450,7 @@ impl BoardWidget {
                 egui::Align2::LEFT_TOP,
                 char::from(b'1' + sq / 8),
                 egui::FontId::proportional((square_size * 0.18).clamp(8.0, 14.0)),
-                if (sq % 8 + sq / 8) % 2 == 0 {
+                if (sq % 8 + sq / 8).is_multiple_of(2) {
                     self.palette.coordinate_dark
                 } else {
                     self.palette.coordinate_light
@@ -517,11 +510,19 @@ impl BoardWidget {
     }
 
     /// Explicit status node for accepted/rejected actions, not per-frame chatter.
-    pub fn show_status(&self, ui: &mut Ui) {
-        let response = ui.add(egui::Label::new(&self.status).sense(Sense::hover()));
+    pub fn show_status(&self, ui: &mut Ui, model: &BoardModel) {
+        // Side-to-move is authoritative current model state, including host
+        // replay, undo and position replacement, not a stale adapter event.
+        let side = if model.side_to_move() == Color::White {
+            "White"
+        } else {
+            "Black"
+        };
+        let text = format!("{} • {side} to move", self.status);
+        let response = ui.add(egui::Label::new(&text).sense(Sense::hover()));
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_role(AxRole::Status);
-            node.set_label(self.status.clone());
+            node.set_label(text.clone());
             node.set_live(Live::Polite);
             node.set_live_atomic();
         });

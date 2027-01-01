@@ -1,8 +1,5 @@
 use egui::{Key, Pos2, Rect, Role, Vec2};
-use egui_kittest::{
-    Harness,
-    kittest::{NodeT, Queryable},
-};
+use egui_kittest::{Harness, kittest::Queryable};
 use gigaboard_egui_prototype::{BoardWidget, display_hit, square_at_display};
 use gigaboard_rs::{BoardAction, BoardModel, Orientation, Promotion};
 
@@ -22,7 +19,7 @@ fn harness(model: BoardModel) -> Harness<'static, TestState> {
             |ui, state| {
                 let _ = ui.button("Before board");
                 state.widget.show(ui, &mut state.model, 480.0);
-                state.widget.show_status(ui);
+                state.widget.show_status(ui, &state.model);
                 if !state.widget.blocks_host_replay_shortcuts()
                     && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowRight))
                 {
@@ -192,4 +189,16 @@ fn pointer_play_does_not_take_host_replay_arrows() {
     h.key_press(Key::ArrowRight);
     h.run();
     assert_eq!(h.state().host_replay_right, 2);
+}
+
+#[test]
+fn host_position_update_has_current_side_to_move_in_status() {
+    let mut h = harness(BoardModel::startpos());
+    let _ = h.get_by_role_and_label(Role::Status, "Board ready • White to move");
+    h.state_mut().model.attempt_move(12, 28, None).unwrap();
+    h.run();
+    let _ = h.get_by_role_and_label(Role::Status, "Board ready • Black to move");
+    assert!(h.state_mut().model.undo());
+    h.run();
+    let _ = h.get_by_role_and_label(Role::Status, "Board ready • White to move");
 }
