@@ -1,3 +1,8 @@
+## 0. Completed desk-research receipts
+- [x] Verify named Brett exact MIT repository and framework/dependency metadata; record independently researched alternatives and license boundaries.
+- [x] Document preliminary published GigaChess/ChessDB API and original GigaBoard artwork identities, including native framework/AT reference and Tauri control.
+- [x] Establish framework-neutral adapter test criteria; no prototype built or approved.
+
 ## 1. Inventory and provenance
 - [ ] Broad independent Rust chessboard/related-app discovery, including Brett, with exact URLs, versions, licenses and reuse boundaries.
 - [ ] Native UI/rendering/accessibility framework comparison and actual support evidence.
