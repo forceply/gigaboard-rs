@@ -43,8 +43,10 @@ def find_window(child,app):
 
 def frames(log):
     result=[]
-    for line in log.read_text(errors="strict").splitlines():
-        if line.startswith('{"'):
+    # Read only complete lines while the real witness is concurrently
+    # writing. A partial final stdout line is not a platform failure.
+    for line in log.read_bytes().split(b"\n")[:-1]:
+        if line.startswith(b'{"'):
             record=json.loads(line)
             if record.get("type")=="origin-witness-frame":
                 result.append(record)
@@ -103,7 +105,10 @@ def main():
             start=time.monotonic()
             for delay in (0.,.25,1.,2.):
                 time.sleep(max(0.,start+delay-time.monotonic()))
-                point["observations"].append(snapshot(app,window,args.log,requested,f"before_repaint_{delay}s"))
+                reading=wait(lambda:snapshot(app,window,args.log,requested,f"before_repaint_{delay}s"),
+                             "actual moved-window AT-SPI sample",child,3)
+                reading["actual_seconds_since_move_observed"]=time.monotonic()-start
+                point["observations"].append(reading)
             # Deliberate pointer movement can itself cause a render pass;
             # record that separately from the explicit button repaint.
             x11.pointer(window,rect(probe_button(app),Atspi.CoordType.WINDOW),geometry(window))
@@ -119,7 +124,10 @@ def main():
             repaint_start=time.monotonic()
             for delay in (.25,1.):
                 time.sleep(max(0.,repaint_start+delay-time.monotonic()))
-                point["observations"].append(snapshot(app,window,args.log,requested,f"after_confirmed_repaint_{delay}s"))
+                reading=wait(lambda:snapshot(app,window,args.log,requested,f"after_confirmed_repaint_{delay}s"),
+                             "actual post-repaint AT-SPI sample",child,3)
+                reading["actual_seconds_since_repaint_observed"]=time.monotonic()-repaint_start
+                point["observations"].append(reading)
         report["status"]="observed"
         report["screen_origin_contract_all_observations"]=all(
             observation["screen_origin_contract"]
