@@ -1,0 +1,13 @@
+schema: spec-driven
+context: |
+  GigaBoard Rust is a research-only experimental independent ForcePly project.
+  No UI toolkit, widget public API, implementation or production integration is accepted.
+  Follow AGENTS.md and canonical ForcePly ADRs, especially upstream ownership,
+  provenance, contributor attribution and independent benchmark qualification.
+rules:
+  proposal:
+    - State the evidence needed to make a decision and exclude unapproved implementation.
+  design:
+    - Document options, accessibility, platform boundaries, provenance and measurable tradeoffs.
+  tasks:
+    - Separate research, independent review and future implementation authorization.

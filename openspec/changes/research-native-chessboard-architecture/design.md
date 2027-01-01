@@ -1,0 +1,75 @@
+## Evidence inventory
+
+Search GitHub, crates.io, documented native GUI ecosystems and public
+applications for Rust chessboard components; enumerate Brett and other
+credible repositories, not merely the most starred. For every candidate
+record repository URL, immutable source/release identity, license and
+provenance before inspecting code, activity, supported platforms, API surface,
+rules/position contracts, rendering, input, accessibility and public
+benchmarks. Mark abandoned, unavailable, incomplete and restricted sources
+honestly. Do not inspect incompatible source; use public docs and independent
+black-box trials instead. A permissive license alone is not proof of quality,
+and all reuse requires a separate provenance-reviewed decision.
+
+## Framework-neutral comparison
+
+Compare native candidates using a common admission matrix, not a predetermined
+winner. Investigate rendering/widget and host-integration possibilities such
+as egui/eframe, Iced, Slint, native platform bridges, lower-level
+winit/wgpu/vector rendering, and other credible maintained options discovered.
+These are research starting points, not dependencies or recommendations.
+Distinguish immediate/retained mode, drawing/layout, input/state ownership,
+accessibility tree/native AT adapters, text shaping, DPI/zoom, platform
+packaging, binary size and build cost, mobile viability, licensing and
+toolkit interoperability. Document when native accessibility is genuinely
+unsupported; do not equate accessibility-tree output with real assistive use.
+
+## Behavioral and visual reference
+
+Use an exact published or explicitly qualified GigaBoard JS source/package as
+reference. Inventory its board themes/pieces, coordinates, flip/orientation,
+high-contrast and enlarged visual modes, selection, hover, focus, legal move
+hints, check/captures/last-move overlays, drag/click/keyboard/touch, promotion,
+arrows and annotations, sounds/mute and controlled host interactions. Separate
+core board from notation/editor/evaluation modules and proposed optional
+features. Record actual reference screenshots at desktop/mobile/narrow/200%
+scale, selected board states, dark/light and accessible focus behavior;
+compare same FEN and interaction sequences. Avoid copying private app code,
+restricted visual assets or source. Verify permitted artwork. No arbitrary
+pixel-identical promise across frameworks; measure differences and usability.
+
+## Core/state boundary
+
+Evaluate exact registry GigaChess Rust Board96, Move2, FEN/SAN/UCI, legality,
+Chess960/castling, promotion, en passant and reversible host-mediated state.
+Measure host state/adapter costs separately from engine and rendering:
+single nominal identity, no duplicated rules logic, no PGN parser.
+Define candidate controlled board events (request, accept/reject, external
+update, notification and focus restoration) and ownership of position,
+orientation, selections and annotations; no hidden irreversible board state.
+PGN/notation work, where relevant, remains owned by the established libraries.
+Record API link/versions and gaps; propose upstream changes separately.
+
+## Benchmark and accessibility plan
+
+Use exact pinned versions and lawful synthetic/public fixtures. Define
+matched scenarios, event-to-state and state-to-render observations (not
+physical latency claims), cold startup, frame/update timing, p50/p95/p99
+and noise controls, allocations/RSS, binary size, CPU and platform. Include
+initial mount/resize, legal/illegal move, rapid external updates, dragging,
+promotion, orientation and annotations, keyboard traversal, many viewers
+and long repeated sessions on Windows/macOS/Linux, and mobile where a toolkit
+actually supports it. Same output/behavior before speed comparison; report
+APIs and workloads that are not equivalent. Capture actual screenshots and
+semantic names, focus order, no color-only state, keyboard/touch and scale.
+Require real VoiceOver/NVDA (and other supported AT where available) proof
+before endorsing accessibility; report unavailable device lanes, no fictional
+passes. Keep public fixtures small and reproducible; cooperate with PlyLab
+rather than duplicate heavy lab infrastructure.
+
+## Decision boundary
+
+Deliver ranked but framework-neutral evidence, tradeoffs and falsifiable
+go/no-go criteria. Identify whether a reusable core with adapters makes
+sense, practical candidates and prototype plan; no implementation, framework
+selection or app integration until independently reviewed and approved.

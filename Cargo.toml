@@ -1,0 +1,13 @@
+[package]
+name = "gigaboard-rs"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+description = "Experimental research repository for a native Rust chessboard component library"
+repository = "https://github.com/forceply/gigaboard-rs"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"

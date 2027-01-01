@@ -1,0 +1,14 @@
+## 1. Inventory and provenance
+- [ ] Broad independent Rust chessboard/related-app discovery, including Brett, with exact URLs, versions, licenses and reuse boundaries.
+- [ ] Native UI/rendering/accessibility framework comparison and actual support evidence.
+- [ ] Review GigaBoard JS exact visual/interaction/engine integration contract and lawful reference fixtures.
+
+## 2. Architecture research
+- [ ] Evaluate exact published GigaChess Rust primitives, controlled state/event boundaries and upstream gaps.
+- [ ] Compare portable core versus framework adapters, optional features and host integration risks.
+- [ ] Define comparable visual, keyboard/touch/AT, correctness and performance measurements; document platform limits and admissible prototypes.
+- [ ] Record all actual evidence, negative findings and reproducible commands in docs/research.
+
+## 3. Independent decision
+- [ ] Independent review of license/provenance, completeness, accuracy, benchmarks and candidate tradeoffs.
+- [ ] Present evidence-based recommended architecture/shortlist and next separate implementation OpenSpec for owner approval. No automatic framework selection or publication.
