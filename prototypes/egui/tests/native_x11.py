@@ -368,11 +368,11 @@ def promotion(binary,output,report):
             wait(lambda:any(role=="push button" and name in ("Queen","Rook","Bishop","Knight","Cancel") and state.contains(Atspi.StateType.FOCUSED)
                             for _,role,name,state in tree(app)),"native modal focus trap",child)
         key("Escape")
-        wait(lambda:len(focus(app))==1 and latest(log,lambda e:e["board96_sha256"]==before),"promotion Escape restores board focus and exact position",child)
+        wait(lambda:focus(app)==["A7 white pawn"] and latest(log,lambda e:e["board96_sha256"]==before and e["navigation_active"] and e["selected"] is None),"promotion Escape restores source board focus and exact position",child)
         request()
         at_click(named(app,"Queen"))
         wait(lambda:grid(app)["A8"][1]=="A8 white queen" and grid(app)["A7"][1]=="A7 empty","explicit promotion",child)
-        wait(lambda:latest(log,lambda e:e["board96_sha256"]==QUEEN),"exact shared queen digest",child)
+        wait(lambda:focus(app)==["A8 white queen"] and latest(log,lambda e:e["board96_sha256"]==QUEEN and e["navigation_active"]),"exact shared queen digest and restored target focus",child)
         report["checks"]["explicit_promotion_and_escape"]=QUEEN
         screen(window,output/"promoted.png")
     finally:

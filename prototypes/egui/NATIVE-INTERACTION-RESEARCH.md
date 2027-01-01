@@ -91,3 +91,32 @@ gate, not a measured result:
 This method is designed to be shared by both adapters once the actual
 native interactions have qualified; no new timing campaign was started
 by this source-only change.
+
+## Actual modal focus defect and narrow successor
+
+Run 53121091135 at a6e0e0d passed actual standard keyboard, pointer,
+AT focus/click, exact E4/E5, Tab reentry, undo/redo, orientation, contrast
+and 200% native tests. The actual modal Escape stage failed: the event log
+shows the position digest preserved and selection cleared, followed by
+`navigation_active=false` without a focused accessible board square.
+
+The exact MIT/Apache-2.0 egui 0.38.1 registry source (checksum
+`45edb9465240e7d8b3837bacfeb690bce8bf9d8a63a02de7e6c1f8ae7285db26`)
+explains the failure: `Memory::top_modal_layer` is the preceding pass's
+layer, updated at `Focus::end_pass` (memory/mod.rs). While a previous
+modal still blocks the board, `Context::create_widget` calls
+`ignore_focus` for a widget behind it (context.rs:1544–1564).
+The adapter used to clear its pending restore immediately after
+`request_focus`, without observing this block or later confirmation.
+
+The scoped successor defers for the adapter's own closed modal only,
+requests repaint until that previous layer has cleared, and confirms
+focus after the actual cell traversal. The pending operation is bounded
+to three passes and cancels for unrelated modal/window-focus loss,
+pointer/Tab/Escape or new explicit assistive-technology focus requests.
+Cancellation restores the originating pawn; confirmation restores the
+new piece. Pointer-only promotion never enters keyboard navigation.
+Existing native tests retain exact Board96 parity and now require exact
+A7 source/A8 target accessibility focus, not just any focused square.
+Two new headless tests exercise both explicit keyboard restoration
+and pointer-only cancellation. No actual successor test result yet.

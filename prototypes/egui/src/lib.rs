@@ -59,7 +59,8 @@ pub struct BoardWidget {
     drag: Option<u8>,
     promotion: Option<(u8, u8)>,
     promotion_focus_pending: bool,
-    restore_focus: bool,
+    // Bounded confirmation of a real keyboard-focus handoff.
+    restore_focus: u8,
     navigation_active: bool,
     promotion_return_nav: bool,
     pub status: String,
@@ -74,7 +75,7 @@ impl BoardWidget {
             drag: None,
             promotion: None,
             promotion_focus_pending: false,
-            restore_focus: false,
+            restore_focus: 0,
             navigation_active: false,
             promotion_return_nav: false,
             status: "Board ready".into(),
@@ -96,8 +97,12 @@ impl BoardWidget {
 
     fn leave_navigation(&mut self, ctx: &Context, square: u8) {
         self.navigation_active = false;
-        self.restore_focus = false;
+        self.restore_focus = 0;
         ctx.memory_mut(|m| m.surrender_focus(self.cell_id(square)));
+    }
+
+    fn schedule_focus_restore(&mut self, keyboard: bool) {
+        self.restore_focus = if keyboard { 3 } else { 0 };
     }
 
     fn cell_id(&self, square: u8) -> Id {
@@ -158,17 +163,53 @@ impl BoardWidget {
         let orient = model.orientation();
         let focus_id = self.cell_id(model.focused_square());
         let keyboard_active = grid.ctx().memory(|m| m.has_focus(focus_id));
-        if self.promotion.is_none() && !keyboard_active && !self.restore_focus {
+        let (layer_allowed, previous_modal) = grid
+            .ctx()
+            .memory(|m| (m.allows_interaction(grid.layer_id()), m.top_modal_layer()));
+        let mut restore_attempted = false;
+        if self.promotion.is_none() && self.restore_focus > 0 {
+            // Modal::show sets a layer that remains active through the
+            // following pass (egui 0.38.1 Memory::end_pass). A premature
+            // request_focus is immediately cleared by create_widget on
+            // the still-blocked board. Only defer for our own just-closed
+            // modal; never steal focus from another host modal or user input.
+            let own_modal = egui::Modal::default_area(self.id.with("promotion")).layer();
+            let new_intent = grid.ctx().input(|i| {
+                !i.focused
+                    || i.pointer.any_pressed()
+                    || i.key_pressed(Key::Tab)
+                    || i.key_pressed(Key::Escape)
+                    || i.events.iter().any(|event| matches!(
+                        event,
+                        egui::Event::AccessKitActionRequest(request) if request.action == Action::Focus
+                    ))
+            });
+            if new_intent || (!layer_allowed && previous_modal != Some(own_modal)) {
+                self.leave_navigation(grid.ctx(), model.focused_square());
+            } else {
+                self.restore_focus -= 1;
+                if layer_allowed {
+                    grid.ctx().memory_mut(|m| m.request_focus(focus_id));
+                    restore_attempted = true;
+                } else if self.restore_focus > 0 {
+                    grid.ctx().request_repaint();
+                } else {
+                    self.leave_navigation(grid.ctx(), model.focused_square());
+                }
+            }
+        }
+        if self.promotion.is_none()
+            && !keyboard_active
+            && self.restore_focus == 0
+            && !restore_attempted
+        {
             self.navigation_active = false;
         }
         if self.promotion.is_none()
             && self.navigation_active
-            && (keyboard_active || self.restore_focus)
+            && layer_allowed
+            && (keyboard_active || restore_attempted)
         {
-            if self.restore_focus {
-                grid.ctx().memory_mut(|m| m.request_focus(focus_id));
-                self.restore_focus = false;
-            }
             grid.ctx().memory_mut(|m| {
                 m.set_focus_lock_filter(
                     focus_id,
@@ -371,6 +412,20 @@ impl BoardWidget {
                 }
             }
         }
+        if restore_attempted {
+            let id = self.cell_id(model.focused_square());
+            let confirmed = grid.ctx().input(|i| i.focused)
+                && grid
+                    .ctx()
+                    .memory(|m| m.has_focus(id) && m.allows_interaction(grid.layer_id()));
+            if confirmed {
+                self.restore_focus = 0;
+            } else if self.restore_focus > 0 {
+                grid.ctx().request_repaint();
+            } else {
+                self.leave_navigation(grid.ctx(), model.focused_square());
+            }
+        }
         // No board mutation during the draw traversal; one accepted intent per
         // event, and a repaint after state changes.
         if let Some(sq) = drag_started {
@@ -411,7 +466,7 @@ impl BoardWidget {
                 }
                 let result = model.select_square(sq);
                 self.record(result, model);
-                self.restore_focus = keyboard;
+                self.schedule_focus_restore(keyboard);
                 grid.ctx().request_repaint();
             }
         }
@@ -495,8 +550,11 @@ impl BoardWidget {
         if cancel {
             self.promotion = None;
             model.cancel_selection();
+            // Cancellation returns to the originating pawn, matching the
+            // unchanged position and the native GPUI comparison contract.
+            let _ = model.focus_square(from);
             self.navigation_active = self.promotion_return_nav;
-            self.restore_focus = self.promotion_return_nav;
+            self.schedule_focus_restore(self.promotion_return_nav);
             self.status = "Promotion cancelled".into();
             ctx.request_repaint();
         } else if let Some(role) = chosen {
@@ -504,7 +562,7 @@ impl BoardWidget {
             let result = model.attempt_move(from, to, Some(role));
             self.record(result, model);
             self.navigation_active = self.promotion_return_nav;
-            self.restore_focus = self.promotion_return_nav;
+            self.schedule_focus_restore(self.promotion_return_nav);
             ctx.request_repaint();
         }
     }

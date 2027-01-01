@@ -166,6 +166,66 @@ fn promotion_dialog_and_at_activation() {
 }
 
 #[test]
+fn promotion_keyboard_cancel_and_confirm_restore_real_focus() {
+    let fen = "7k/P7/8/8/8/8/8/7K w - - 0 1";
+    let mut h = harness(BoardModel::from_fen(fen).unwrap());
+    let before = h.state().model.board96().unwrap();
+    h.get_by_label("A7 white pawn").focus();
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    h.key_press(Key::ArrowUp);
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert!(h.get_by_role_and_label(Role::Button, "Queen").is_focused());
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().model.board96().unwrap(), before);
+    assert_eq!(h.state().model.selected_square(), None);
+    assert_eq!(h.state().model.focused_square(), 48);
+    assert!(h.state().widget.navigation_active());
+    assert!(h.get_by_label("A7 white pawn").is_focused());
+    h.key_press(Key::Enter);
+    h.run();
+    h.key_press(Key::ArrowUp);
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert!(h.get_by_role_and_label(Role::Button, "Queen").is_focused());
+    h.get_by_role_and_label(Role::Button, "Queen")
+        .click_accesskit();
+    h.run();
+    let mut expected = BoardModel::from_fen(fen).unwrap();
+    expected
+        .attempt_move(48, 56, Some(Promotion::Queen))
+        .unwrap();
+    assert_eq!(
+        h.state().model.board96().unwrap(),
+        expected.board96().unwrap()
+    );
+    assert!(h.state().widget.navigation_active());
+    assert!(h.get_by_label("A8 white queen").is_focused());
+}
+
+#[test]
+fn pointer_promotion_cancel_does_not_enter_keyboard_navigation() {
+    let fen = "7k/P7/8/8/8/8/8/7K w - - 0 1";
+    let mut h = harness(BoardModel::from_fen(fen).unwrap());
+    let before = h.state().model.board96().unwrap();
+    h.get_by_label("A7 white pawn").click();
+    h.run();
+    h.get_by_label("A8 empty").click();
+    h.run();
+    assert!(h.get_by_role_and_label(Role::Button, "Queen").is_focused());
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().model.board96().unwrap(), before);
+    assert!(!h.state().widget.navigation_active());
+    assert!(!h.state().widget.blocks_host_replay_shortcuts());
+}
+
+#[test]
 fn pointer_play_does_not_take_host_replay_arrows() {
     let mut h = harness(BoardModel::startpos());
     h.get_by_label("E2 white pawn").click();
