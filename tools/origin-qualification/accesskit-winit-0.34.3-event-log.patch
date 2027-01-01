@@ -1,0 +1,16 @@
+--- a/src/platform_impl/unix.rs
++++ b/src/platform_impl/unix.rs
+@@ -35,6 +35,13 @@
+     }
+ 
+     pub fn process_event(&mut self, window: &Window, event: &WindowEvent) {
++        // Research-only logging at the actual AccessKit event admission seam.
++        // This does not synthesize or modify a native event or any bounds.
++        if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
++            eprintln!("ORIGIN_EVENT {:?} inner={:?} outer={:?} size={:?}",
++                      event, window.inner_position(), window.outer_position(),
++                      window.inner_size());
++        }
+         match event {
+             WindowEvent::Moved(outer_position) => {
+                 let outer_position: (_, _) = outer_position.cast::<f64>().into();

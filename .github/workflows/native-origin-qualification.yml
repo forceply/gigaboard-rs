@@ -1,0 +1,107 @@
+name: Native X11 origin qualification research
+on:
+  push:
+    branches: [research/native-origin-qualification]
+    paths: [.github/workflows/native-origin-qualification.yml]
+permissions:
+  contents: read
+jobs:
+  origin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      CARGO_BUILD_JOBS: '2'
+      RUSTFLAGS: ''
+      PILOT_TOOLCHAIN: '1.100.1'
+      PILOT_TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: sources/gpui
+          ref: 67702e91d007efd68d70f973ea27ee291b8edc17
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: sources/egui
+          ref: 858c9c786db9fd3cb1facc0165fadc47bf16cf63
+          persist-credentials: false
+      - name: Pinned external test tools and compiler
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          [[ "$(df -Pk "$RUNNER_TEMP" | awk 'END {print $4}')" -ge 5242880 ]]
+          sudo apt-get update
+          d="$(mktemp -d "$RUNNER_TEMP/origin-apt.XXXXXXXX")"
+          chmod 755 "$d"
+          (
+            cd "$d"
+            apt-get download python3-xlib=0.33-2 openbox=3.6.1-12build5
+            printf '%s  %s\n' affdff5765d5ea3f1824a46bf83cb07666e8f0b94a90deea240c02a6083657c9 python3-xlib_0.33-2_all.deb bd27fc0ce0b98ecf29a3e4987744b59590c71f87b0f1bc02175228f155b22c71 openbox_3.6.1-12build5_amd64.deb | sha256sum -c
+            sha256sum ./*.deb > "$GITHUB_WORKSPACE/evidence/test-deb-SHA256.txt"
+          )
+          sudo apt-get install -y --no-install-recommends clang cmake pkg-config libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev libasound2-dev libvulkan1 libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev mesa-vulkan-drivers xvfb xdotool dbus-x11 xauth at-spi2-core python3-gi gir1.2-atspi-2.0 imagemagick python3-pil libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl1-mesa-dev libudev-dev x11-utils "$d/python3-xlib_0.33-2_all.deb" "$d/openbox_3.6.1-12build5_amd64.deb"
+          [[ "$(dpkg-query -W -f='${Version}' openbox)" == 3.6.1-12build5 ]]
+          dpkg-query -W > evidence/installed-system-packages.txt
+          cp /usr/share/doc/openbox/copyright evidence/openbox-copyright.txt
+          rustup toolchain install "$PILOT_TOOLCHAIN" --profile minimal
+          rustup target add --toolchain "$PILOT_TOOLCHAIN" "$PILOT_TARGET"
+          rustc +"$PILOT_TOOLCHAIN" -Vv > evidence/compiler.txt
+          git rev-parse HEAD > evidence/harness-commit.txt
+          git rev-parse HEAD^{tree} > evidence/harness-tree.txt
+          uname -a > evidence/host.txt
+          lscpu >> evidence/host.txt
+      - name: Sequential baseline and isolated research overlays
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools/origin-qualification/build.sh
+      - name: Observe native origins in managed and bare sessions
+        if: steps.build.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ORIGIN_SCRATCH" == "$RUNNER_TEMP/gigaboard-origin."* ]]
+          for kind in egui-observed gpui-base gpui-patched; do
+            for mode in bare managed; do
+              for scale in 1 2; do
+                timeout 70s xvfb-run -a -s '-screen 0 1920x1200x24' dbus-run-session -- \
+                  bash tools/origin-qualification/run_matrix.sh "$ORIGIN_SCRATCH/$kind" "${kind%%-*}" "$mode" "$scale" "$GITHUB_WORKSPACE/evidence/$kind-$mode-$scale"
+              done
+            done
+          done
+          python3 - <<'PY'
+          import json,pathlib
+          for name in ('egui-observed','gpui-base','gpui-patched'):
+              for mode in ('bare','managed'):
+                  for scale in (1,2):
+                      p=json.loads(pathlib.Path(f'evidence/{name}-{mode}-{scale}.json').read_text())
+                      assert p['status']=='observed' and len(p['actions'])==5
+                      print(name,mode,scale,'origin contract',p['screen_origin_contract'])
+                      if name=='gpui-patched':
+                          assert p['screen_origin_contract'], f"patched origin contract failed: {mode} {scale}"
+          PY
+      - name: Patched GPUI actual original board interaction gate
+        if: always() && steps.build.outcome == 'success'
+        env:
+          GB_TEST_DISPOSABLE_X11: '1'
+          GDK_BACKEND: x11
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          NO_AT_BRIDGE: '0'
+        run: |
+          set -euo pipefail
+          timeout 3m xvfb-run -a -s '-screen 0 1440x1080x24' dbus-run-session -- /usr/bin/python3 \
+            sources/gpui/prototypes/gpui/tests/native_x11.py "$ORIGIN_SCRATCH/gpui-patched-board" evidence/gpui-patched-board.json
+      - name: Evidence only; no executable distribution
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-origin-qualification-evidence
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14

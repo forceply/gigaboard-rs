@@ -1,0 +1,95 @@
+--- a/src/linux/x11/window.rs
++++ b/src/linux/x11/window.rs
+@@ -1312,6 +1312,41 @@
+         bounds.map(|b| b.scale(scale_factor))
+     }
+ 
++    // Research-only backport of the root-origin correction described in
++    // https://github.com/zed-industries/gpui/issues/203 and PR #1265.
++    // Query native coordinates here rather than relying on the older
++    // configure path's frame-relative or resize-only cached bounds.
++    fn update_a11y_root_bounds(&self) -> anyhow::Result<()> {
++        let root = {
++            let state = self.state.borrow();
++            if state.accesskit_adapter.is_none() {
++                return Ok(());
++            }
++            state.x_root_window
++        };
++        let origin = get_reply(
++            || "X11 accessibility TranslateCoordinates failed.",
++            self.xcb.translate_coordinates(self.x_window, root, 0, 0),
++        )?;
++        let extent = get_reply(
++            || "X11 accessibility GetGeometry failed.",
++            self.xcb.get_geometry(self.x_window),
++        )?;
++        let x = f64::from(origin.dst_x);
++        let y = f64::from(origin.dst_y);
++        let rect = accesskit::Rect {
++            x0: x,
++            y0: y,
++            x1: x + f64::from(extent.width),
++            y1: y + f64::from(extent.height),
++        };
++        if let Some(adapter) = self.state.borrow_mut().accesskit_adapter.as_mut() {
++            // The node geometry is already in physical client coordinates.
++            adapter.set_root_window_bounds(rect, rect);
++        }
++        Ok(())
++    }
++
+     pub fn set_bounds(&self, bounds: Bounds<i32>) -> anyhow::Result<()> {
+         let (is_resize, content_size, scale_factor) = {
+             let mut state = self.state.borrow_mut();
+@@ -1341,6 +1376,7 @@
+             }
+             result
+         };
++        self.update_a11y_root_bounds().log_err();
+ 
+         let mut callbacks = self.callbacks.borrow_mut();
+         if let Some(ref mut fun) = callbacks.resize {
+@@ -2029,6 +2065,7 @@
+             accesskit_unix::Adapter::new(activation_handler, action_handler, deactivation_handler);
+ 
+         self.0.state.borrow_mut().accesskit_adapter = Some(adapter);
++        self.0.update_a11y_root_bounds().log_err();
+     }
+ 
+     fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
+@@ -2039,33 +2076,7 @@
+     }
+ 
+     fn a11y_update_window_bounds(&self) {
+-        let mut state = self.0.state.borrow_mut();
+-        let scale = state.scale_factor;
+-        let bounds = state.bounds;
+-        let [left, right, top, bottom] = state.last_insets;
+-
+-        let x = f32::from(bounds.origin.x);
+-        let y = f32::from(bounds.origin.y);
+-        let width = f32::from(bounds.size.width);
+-        let height = f32::from(bounds.size.height);
+-
+-        let outer = accesskit::Rect {
+-            x0: (x * scale) as f64,
+-            y0: (y * scale) as f64,
+-            x1: ((x + width) * scale) as f64,
+-            y1: ((y + height) * scale) as f64,
+-        };
+-
+-        let inner = accesskit::Rect {
+-            x0: (x * scale) as f64 + left as f64,
+-            y0: (y * scale) as f64 + top as f64,
+-            x1: ((x + width) * scale) as f64 - right as f64,
+-            y1: ((y + height) * scale) as f64 - bottom as f64,
+-        };
+-
+-        if let Some(adapter) = state.accesskit_adapter.as_mut() {
+-            adapter.set_root_window_bounds(outer, inner);
+-        }
++        self.0.update_a11y_root_bounds().log_err();
+     }
+ }
+ 
