@@ -27,11 +27,19 @@ def unique_window(child):
         ["xdotool", "search", "--onlyvisible", "--pid", str(child.pid)],
         capture_output=True, text=True, timeout=12,
     )
-    found = [
-        w for w in sorted(set(result.stdout.split()))
-        if command("xdotool", "getwindowpid", w) == str(child.pid)
-        and command("xdotool", "getwindowname", w) == "GPUI accessibility origin witness"
-    ]
+    assert result.returncode in (0, 1), f"X11 search error: {result.stderr}"
+    found = []
+    for w in sorted(set(result.stdout.split())):
+        try:
+            if (command("xdotool", "getwindowpid", w) == str(child.pid)
+                    and command("xdotool", "getwindowname", w) == "GPUI accessibility origin witness"):
+                found.append(w)
+        except subprocess.CalledProcessError:
+            # A transient window may disappear or not yet have a title;
+            # the bounded probe retries. No arbitrary window is selected.
+            continue
+    if not found:
+        return None
     assert len(found) == 1, f"expected unique witness window; found {found}"
     return found[0]
 
