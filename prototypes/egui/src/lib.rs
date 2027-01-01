@@ -60,6 +60,7 @@ pub struct BoardWidget {
     promotion: Option<(u8, u8)>,
     promotion_focus_pending: bool,
     restore_focus: bool,
+    keyboard_visual: bool,
     pub status: String,
     pub action_count: u64,
     pub last_action: Option<BoardAction>,
@@ -73,6 +74,7 @@ impl BoardWidget {
             promotion: None,
             promotion_focus_pending: false,
             restore_focus: false,
+            keyboard_visual: false,
             status: "White to move".into(),
             action_count: 0,
             last_action: None,
@@ -171,6 +173,7 @@ impl BoardWidget {
                     .then_some((x, y))
             });
             if let Some((x, y)) = direction {
+                self.keyboard_visual = true;
                 let square = model.focus_step(x, y);
                 grid.ctx()
                     .memory_mut(|m| m.request_focus(self.cell_id(square)));
@@ -183,6 +186,7 @@ impl BoardWidget {
                 model.cancel_selection();
                 self.drag = None;
                 self.status = "Board navigation exited".into();
+                self.keyboard_visual = false;
                 grid.ctx()
                     .memory_mut(|m| m.surrender_focus(self.cell_id(model.focused_square())));
             }
@@ -247,6 +251,7 @@ impl BoardWidget {
                         .input(|i| i.has_accesskit_action_request(id, Action::Focus))
                 {
                     let _ = model.focus_square(sq);
+                    self.keyboard_visual = true;
                     cells.ctx().memory_mut(|m| m.request_focus(id));
                     cells.ctx().request_repaint();
                 }
@@ -289,7 +294,13 @@ impl BoardWidget {
                 }
                 // Focus marker only while keyboard/accessibility focus is actually
                 // on the board; last move and selection are distinct overlays.
-                if response.has_focus() {
+                if matches!(
+                    response.focused_via(),
+                    Some(egui::FocusDirection::Next | egui::FocusDirection::Previous)
+                ) {
+                    self.keyboard_visual = true;
+                }
+                if response.has_focus() && self.keyboard_visual {
                     painter.rect_stroke(
                         cell.shrink(1.0),
                         0.0,
@@ -302,6 +313,8 @@ impl BoardWidget {
                         Stroke::new((square_size * 0.04).max(2.0), self.palette.focus),
                         StrokeKind::Inside,
                     );
+                }
+                if response.has_focus() {
                     cells.ctx().memory_mut(|m| {
                         m.set_focus_lock_filter(
                             id,
@@ -320,12 +333,20 @@ impl BoardWidget {
                         .piece_at(sq)
                         .is_some_and(|p| p.color == model.side_to_move())
                 {
+                    self.keyboard_visual = false;
                     drag_started = Some(sq);
                 }
                 if !pending && response.drag_stopped() && self.drag == Some(sq) {
                     drag_ended = Some((sq, response.interact_pointer_pos()));
                 } else if !pending && response.clicked() && self.drag.is_none() {
-                    action = Some(sq);
+                    action = Some((
+                        sq,
+                        cells.ctx().input(|i| {
+                            i.key_pressed(Key::Enter)
+                                || i.key_pressed(Key::Space)
+                                || i.has_accesskit_action_request(id, Action::Click)
+                        }),
+                    ));
                 }
             }
         }
@@ -352,7 +373,8 @@ impl BoardWidget {
             }
             self.restore_focus = true;
             grid.ctx().request_repaint();
-        } else if let Some(sq) = action {
+        } else if let Some((sq, keyboard)) = action {
+            self.keyboard_visual = keyboard;
             let result = model.select_square(sq);
             self.record(result, model);
             self.restore_focus = true;
