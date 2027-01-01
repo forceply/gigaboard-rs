@@ -60,26 +60,46 @@ pub struct BoardWidget {
     promotion: Option<(u8, u8)>,
     promotion_focus_pending: bool,
     restore_focus: bool,
-    keyboard_visual: bool,
+    navigation_active: bool,
+    promotion_return_nav: bool,
     pub status: String,
     pub action_count: u64,
     pub last_action: Option<BoardAction>,
 }
 impl BoardWidget {
-    pub fn new(id: impl std::hash::Hash) -> Self {
+    pub fn new(id: impl std::hash::Hash + std::fmt::Debug) -> Self {
         Self {
-            id: Id::new(id),
+            id: Id::unique(id),
             palette: Palette::default(),
             drag: None,
             promotion: None,
             promotion_focus_pending: false,
             restore_focus: false,
-            keyboard_visual: false,
+            navigation_active: false,
+            promotion_return_nav: false,
             status: "White to move".into(),
             action_count: 0,
             last_action: None,
         }
     }
+    /// Host replay shortcuts are owned only after explicit keyboard/AT board
+    /// entry, or while a promotion modal is active. Pointer play alone never
+    /// enters navigation mode.
+    pub fn blocks_host_replay_shortcuts(&self) -> bool {
+        self.navigation_active || self.promotion.is_some()
+    }
+
+    /// True only while the user has explicitly entered board navigation.
+    pub fn navigation_active(&self) -> bool {
+        self.navigation_active
+    }
+
+    fn leave_navigation(&mut self, ctx: &Context, square: u8) {
+        self.navigation_active = false;
+        self.restore_focus = false;
+        ctx.memory_mut(|m| m.surrender_focus(self.cell_id(square)));
+    }
+
     fn cell_id(&self, square: u8) -> Id {
         self.id.with(("square", square))
     }
@@ -110,6 +130,7 @@ impl BoardWidget {
                     BoardAction::PromotionRequired { from, to } => {
                         self.promotion = Some((from, to));
                         self.promotion_focus_pending = true;
+                        self.promotion_return_nav = self.navigation_active;
                         "Choose a promotion piece".into()
                     }
                     BoardAction::Rejected => "Illegal move. Position unchanged.".into(),
@@ -137,14 +158,20 @@ impl BoardWidget {
                 .accessibility_role(AxRole::Grid)
                 .accessibility_label("Chessboard"),
         );
-        grid.ctx().accesskit_node_builder(grid.id(), |node| {
+        grid.ctx().accesskit_node_builder(grid.unique_id(), |node| {
             node.set_row_count(8);
             node.set_column_count(8);
         });
         let orient = model.orientation();
         let focus_id = self.cell_id(model.focused_square());
         let keyboard_active = grid.ctx().memory(|m| m.has_focus(focus_id));
-        if self.promotion.is_none() && (keyboard_active || self.restore_focus) {
+        if self.promotion.is_none() && !keyboard_active && !self.restore_focus {
+            self.navigation_active = false;
+        }
+        if self.promotion.is_none()
+            && self.navigation_active
+            && (keyboard_active || self.restore_focus)
+        {
             if self.restore_focus {
                 grid.ctx().memory_mut(|m| m.request_focus(focus_id));
                 self.restore_focus = false;
@@ -173,7 +200,7 @@ impl BoardWidget {
                     .then_some((x, y))
             });
             if let Some((x, y)) = direction {
-                self.keyboard_visual = true;
+                self.navigation_active = true;
                 let square = model.focus_step(x, y);
                 grid.ctx()
                     .memory_mut(|m| m.request_focus(self.cell_id(square)));
@@ -186,7 +213,7 @@ impl BoardWidget {
                 model.cancel_selection();
                 self.drag = None;
                 self.status = "Board navigation exited".into();
-                self.keyboard_visual = false;
+                self.navigation_active = false;
                 grid.ctx()
                     .memory_mut(|m| m.surrender_focus(self.cell_id(model.focused_square())));
             }
@@ -212,7 +239,7 @@ impl BoardWidget {
             );
             cells
                 .ctx()
-                .accesskit_node_builder(cells.id(), |node| node.set_row_index(row as usize));
+                .accesskit_node_builder(cells.unique_id(), |node| node.set_row_index(row as usize));
             for col in 0..8_u8 {
                 let sq = square_at_display(col, row, orient);
                 let cell = Rect::from_min_size(
@@ -251,7 +278,7 @@ impl BoardWidget {
                         .input(|i| i.has_accesskit_action_request(id, Action::Focus))
                 {
                     let _ = model.focus_square(sq);
-                    self.keyboard_visual = true;
+                    self.navigation_active = true;
                     cells.ctx().memory_mut(|m| m.request_focus(id));
                     cells.ctx().request_repaint();
                 }
@@ -298,9 +325,9 @@ impl BoardWidget {
                     response.focused_via(),
                     Some(egui::FocusDirection::Next | egui::FocusDirection::Previous)
                 ) {
-                    self.keyboard_visual = true;
+                    self.navigation_active = true;
                 }
-                if response.has_focus() && self.keyboard_visual {
+                if response.has_focus() && self.navigation_active {
                     painter.rect_stroke(
                         cell.shrink(1.0),
                         0.0,
@@ -314,7 +341,7 @@ impl BoardWidget {
                         StrokeKind::Inside,
                     );
                 }
-                if response.has_focus() {
+                if response.has_focus() && self.navigation_active {
                     cells.ctx().memory_mut(|m| {
                         m.set_focus_lock_filter(
                             id,
@@ -333,7 +360,8 @@ impl BoardWidget {
                         .piece_at(sq)
                         .is_some_and(|p| p.color == model.side_to_move())
                 {
-                    self.keyboard_visual = false;
+                    self.leave_navigation(cells.ctx(), model.focused_square());
+                    cells.ctx().memory_mut(|m| m.surrender_focus(id));
                     drag_started = Some(sq);
                 }
                 if !pending && response.drag_stopped() && self.drag == Some(sq) {
@@ -371,14 +399,28 @@ impl BoardWidget {
                 model.cancel_selection();
                 self.status = "Move cancelled outside the board".into();
             }
-            self.restore_focus = true;
+            self.leave_navigation(grid.ctx(), model.focused_square());
             grid.ctx().request_repaint();
         } else if let Some((sq, keyboard)) = action {
-            self.keyboard_visual = keyboard;
-            let result = model.select_square(sq);
-            self.record(result, model);
-            self.restore_focus = true;
-            grid.ctx().request_repaint();
+            // Enter/Space generated by egui is accepted only in explicit nav mode.
+            // An AT click itself is explicit entry, unlike pointer input.
+            let at = grid
+                .ctx()
+                .input(|i| i.has_accesskit_action_request(self.cell_id(sq), Action::Click));
+            if !keyboard || self.navigation_active || at {
+                let previous_focus = model.focused_square();
+                if keyboard {
+                    self.navigation_active = true;
+                } else {
+                    self.leave_navigation(grid.ctx(), previous_focus);
+                    grid.ctx()
+                        .memory_mut(|m| m.surrender_focus(self.cell_id(sq)));
+                }
+                let result = model.select_square(sq);
+                self.record(result, model);
+                self.restore_focus = keyboard;
+                grid.ctx().request_repaint();
+            }
         }
         if let Some(sq) = self.drag {
             if let (Some(piece), Some(pointer)) = (
@@ -460,14 +502,16 @@ impl BoardWidget {
         if cancel {
             self.promotion = None;
             model.cancel_selection();
-            self.restore_focus = true;
+            self.navigation_active = self.promotion_return_nav;
+            self.restore_focus = self.promotion_return_nav;
             self.status = "Promotion cancelled".into();
             ctx.request_repaint();
         } else if let Some(role) = chosen {
             self.promotion = None;
             let result = model.attempt_move(from, to, Some(role));
             self.record(result, model);
-            self.restore_focus = true;
+            self.navigation_active = self.promotion_return_nav;
+            self.restore_focus = self.promotion_return_nav;
             ctx.request_repaint();
         }
     }

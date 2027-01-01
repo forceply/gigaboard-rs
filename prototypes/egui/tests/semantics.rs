@@ -9,6 +9,7 @@ use gigaboard_rs::{BoardAction, BoardModel, Orientation, Promotion};
 struct TestState {
     model: BoardModel,
     widget: BoardWidget,
+    host_replay_right: u32,
 }
 fn harness(model: BoardModel) -> Harness<'static, TestState> {
     Harness::builder()
@@ -22,11 +23,17 @@ fn harness(model: BoardModel) -> Harness<'static, TestState> {
                 let _ = ui.button("Before board");
                 state.widget.show(ui, &mut state.model, 480.0);
                 state.widget.show_status(ui);
+                if !state.widget.blocks_host_replay_shortcuts()
+                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowRight))
+                {
+                    state.host_replay_right += 1;
+                }
                 let _ = ui.button("After board");
             },
             TestState {
                 model,
                 widget: BoardWidget::new("test"),
+                host_replay_right: 0,
             },
         )
 }
@@ -159,4 +166,30 @@ fn promotion_dialog_and_at_activation() {
         expected.board96().unwrap()
     );
     assert_eq!(h.state().model.square_label(56), "A8 white knight");
+}
+
+#[test]
+fn pointer_play_does_not_take_host_replay_arrows() {
+    let mut h = harness(BoardModel::startpos());
+    h.get_by_label("E2 white pawn").click();
+    h.run();
+    assert!(!h.state().widget.blocks_host_replay_shortcuts());
+    let focused = h.state().model.focused_square();
+    h.key_press(Key::ArrowRight);
+    h.run();
+    assert_eq!(h.state().host_replay_right, 1);
+    assert_eq!(h.state().model.focused_square(), focused);
+    h.get_by_label("E2 white pawn").focus();
+    h.run();
+    assert!(h.state().widget.navigation_active());
+    h.key_press(Key::ArrowRight);
+    h.run();
+    assert_eq!(h.state().host_replay_right, 1);
+    assert_eq!(h.state().model.focused_square(), 13);
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!h.state().widget.blocks_host_replay_shortcuts());
+    h.key_press(Key::ArrowRight);
+    h.run();
+    assert_eq!(h.state().host_replay_right, 2);
 }
