@@ -1,7 +1,7 @@
 ## 0. Completed desk-research receipts
 - [x] Verify named Brett exact MIT repository and framework/dependency metadata; record independently researched alternatives and license boundaries.
 - [x] Document preliminary published GigaChess/ChessDB API and original GigaBoard artwork identities, including native framework/AT reference and Tauri control.
-- [x] Establish framework-neutral adapter test criteria; no prototype built or approved.
+- [x] Establish framework-neutral adapter test criteria; owner approved bounded comparative prototypes.
 
 ## 1. Inventory and provenance
 - [ ] Broad independent Rust chessboard/related-app discovery, including Brett, with exact URLs, versions, licenses and reuse boundaries.
@@ -17,3 +17,10 @@
 ## 3. Independent decision
 - [ ] Independent review of license/provenance, completeness, accuracy, benchmarks and candidate tradeoffs.
 - [ ] Present evidence-based recommended architecture/shortlist and next separate implementation OpenSpec for owner approval. No automatic framework selection or publication.
+
+## 4. Authorized comparative prototypes (experimental only)
+- [x] Implement shared checked GigaChess-based board state/API and synthetic fixture tests; verify exact original SVG and license identities.
+- [ ] Independent GPUI and egui adapter source/runtime qualification, exact cross-platform hosted builds and semantic tests.
+- [ ] Actual native Mac VoiceOver and Windows 11 ARM Parallels JAWS testing where available; document unverified lanes.
+- [ ] Compare same trace/run conditions, visual usability, timing/RSS/binary and dependency-license costs; consider Xilem challenger only if appropriate.
+- [ ] Independent review and separate owner decision before production framework selection, release or app integration.

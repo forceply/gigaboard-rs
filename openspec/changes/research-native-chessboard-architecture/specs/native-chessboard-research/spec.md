@@ -25,4 +25,4 @@ redistribute proprietary data, or import source without attribution/provenance r
 
 #### Scenario: Implementation decision
 - **WHEN** the research is independently reviewed
-- **THEN** a separate owner-approved OpenSpec SHALL be required for any implementation or dependency selection, and no package publication or marketing/catalog listing SHALL be performed in this research change.
+- **THEN** a separate owner approval SHALL be required for production implementation or framework selection, while the current owner-authorized experimental prototypes may use exact published GigaChess and isolated toolkit dependencies, and no package publication or marketing/catalog listing SHALL be performed in this research change.

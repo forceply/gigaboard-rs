@@ -1,4 +1,4 @@
-name: Research scaffold CI
+name: Research and shared model CI
 on:
   push:
     branches: [main]
@@ -48,5 +48,10 @@ jobs:
           import pathlib, tomllib
           m = tomllib.loads(pathlib.Path("Cargo.toml").read_text())
           assert m["package"]["publish"] is False
-          assert not any(k in m for k in ("dependencies", "dev-dependencies", "build-dependencies", "target"))
+          assert m["dependencies"] == {"gigachess": "=0.6.1"}
+          assert not any(k in m for k in ("dev-dependencies", "build-dependencies", "target"))
+          l = tomllib.loads(pathlib.Path("Cargo.lock").read_text())
+          g = [p for p in l["package"] if p["name"] == "gigachess"]
+          assert len(g) == 1 and g[0]["version"] == "0.6.1" and g[0]["checksum"] == "5f9ff3718e0c56f3d515cf0902da08e223bf465470cbab7373160b65adad9e7f"
+          assert g[0]["source"].startswith("registry+")
           PY

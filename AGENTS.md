@@ -11,8 +11,7 @@ before any change:
 - [ADR-008: contributor attribution](https://github.com/forceply/.github/blob/main/docs/adr/008-contributor-attribution.md).
 
 Read the current OpenSpec change before work. Follow its research admission
-boundary: no implementation, framework lock-in, dependencies, publication,
-marketing/catalog listing or app integration without a later explicit decision.
+boundary: owner authorized bounded comparative prototypes only, including the exact GigaChess registry dependency in the shared neutral model and independently isolated candidate toolkit adapters. No production framework selection, public API freeze, publication, marketing/catalog listing or app integration.
 Keep production chess semantics in GigaChess RS; no duplicate legality engine
 or PGN parser. Keep chess state, host actions and renderer ownership distinct.
 
