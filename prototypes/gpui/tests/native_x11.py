@@ -156,6 +156,40 @@ def events(log):
                 result.append(obj)
     return result
 
+def stable_layout(app, log, scale, require_focusable=True):
+    layouts = []
+    for line in log.read_text(errors="strict").splitlines():
+        if line.startswith('{"'):
+            obj = json.loads(line)
+            if obj.get("type") == "native-layout-fit":
+                layouts.append(obj)
+    if not layouts or layouts[-1]["text_scale"] != scale:
+        return None
+    fit = layouts[-1]
+    side = fit["square_side"]
+    expected = max(1, min(256, min(fit["slot_width"], fit["slot_height"]) // 8))
+    assert side == expected and side * 8 <= min(fit["slot_width"], fit["slot_height"])
+    cells, _ = grid(app, require_focusable)
+    for node, _, _ in cells.values():
+        rect = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+        if abs(rect.width - side) > 2 or abs(rect.height - side) > 2:
+            return None
+    return fit
+
+
+def visible_named_control(app, window, name):
+    matches = [node for node, role, label, _ in tree(app)
+               if label == name and role != "table cell"]
+    assert len(matches) == 1, f"expected one visible control/status {name!r}, saw {len(matches)}"
+    rect = matches[0].get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+    g = dict(line.split("=", 1) for line in command(
+        "xdotool", "getwindowgeometry", "--shell", window
+    ).splitlines() if "=" in line)
+    assert rect.width > 0 and rect.height > 0 and rect.x >= -2 and rect.y >= -2
+    assert rect.x + rect.width <= int(g["WIDTH"]) + 2 and rect.y + rect.height <= int(g["HEIGHT"]) + 2, (name, rect, g)
+    return [rect.x, rect.y, rect.width, rect.height]
+
+
 def event_hash(log, name):
     found = [e for e in events(log) if e["event"] == name]
     return found[-1]["board96_sha256"] if found else None
@@ -291,6 +325,7 @@ def start(binary, output, name, fen=None):
                              "unique PID and semantic-grid geometry X11 window", child, timeout=25)
         command("xdotool","windowraise",window,"windowfocus","--sync",window)
         probe_until(lambda: len(grid(app)[0]) == 64, "64 real semantic squares", child)
+        probe_until(lambda: stable_layout(app, log, 100), "settled measured board slot", child)
         return child, app, window, log
     except BaseException:
         stop(child)
@@ -310,6 +345,9 @@ def standard(binary, output, report):
     try:
         checks = report["checks"]
         verify_grid_geometry(app, window, report, "standard_grid")
+        checks["standard_fit"] = probe_until(lambda: stable_layout(app, log, 100), "standard fit", child)
+        checks["standard_status_bounds"] = visible_named_control(app, window, "Ready")
+        checks["standard_control_bounds"] = visible_named_control(app, window, "200% text")
         assert position(app, "E2", "E2 white pawn") and position(app, "E4", "E4 empty")
         screen(window, output/"standard.png", initial_grid=report["standard_grid"])
         before = probe_until(lambda:event_hash(log, "initial"), "initial board hash", child)
@@ -379,10 +417,24 @@ def standard(binary, output, report):
         probe_until(lambda:button(app,"100% text"),"text scale control",child)
         command("xdotool","windowsize","--sync",window,760,850)
         time.sleep(.25)
+        checks["scale_200_fit"] = probe_until(lambda: stable_layout(app, log, 200), "200% measured fit", child)
+        checks["scale_200_status_bounds"] = visible_named_control(app, window, "Black orientation")
+        checks["scale_200_control_bounds"] = visible_named_control(app, window, "100% text")
+        assert checks["scale_200_status_bounds"][3] >= 1.5 * checks["standard_status_bounds"][3]
+        assert checks["scale_200_control_bounds"][3] >= 1.5 * checks["standard_control_bounds"][3]
         verify_grid_geometry(app,window,report,"scale_200_grid")
         screen(window,output/"scale-200.png")
         checks["flip_contrast_and_200_geometry"] = True
         report["standard_final_tree"] = snapshot(app)
+        mouse_click(window, button(app, "100% text"))
+        command("xdotool","windowsize","--sync",window,360,420)
+        time.sleep(.25)
+        checks["narrow_fit"] = probe_until(lambda: stable_layout(app, log, 100), "narrow measured fit", child)
+        g = dict(line.split("=", 1) for line in command("xdotool", "getwindowgeometry", "--shell", window).splitlines() if "=" in line)
+        assert int(g["WIDTH"]) == 360 and int(g["HEIGHT"]) == 420, g
+        checks["narrow_status_bounds"] = visible_named_control(app, window, "Black orientation")
+        verify_grid_geometry(app,window,report,"narrow_grid")
+        screen(window,output/"narrow.png")
     finally:
         stop(child)
 
@@ -390,12 +442,17 @@ def promotion(binary, output, report):
     child, app, window, log = start(binary,output,"promotion","7k/P7/8/8/8/8/8/7K w - - 0 1")
     try:
         before = probe_until(lambda:event_hash(log,"initial"),"promotion start",child)
+        initial_fit = probe_until(lambda:stable_layout(app,log,100),"promotion initial layout",child)
         def request():
             mouse_click(window, grid(app)[0]["A7"][0])
             mouse_click(window, grid(app)[0]["A8"][0])
             probe_until(lambda:button(app,"Queen"),"real promotion dialog",child)
             assert event_hash(log,"select")==before
             assert position(app,"A7","A7 white pawn",False) and position(app,"A8","A8 empty",False)
+            fit = probe_until(lambda:f if (f := stable_layout(app,log,100,False)) and f["slot_height"] < initial_fit["slot_height"] else None,
+                              "measured modal board fit",child)
+            report["checks"]["promotion_modal_fit"] = fit
+            visible_named_control(app,window,"Queen")
         request()
         screen(window,output/"promotion.png")
         for _ in range(6):
@@ -405,6 +462,8 @@ def promotion(binary, output, report):
         key("Escape")
         probe_until(lambda:actual_focus(app)==["A7 white pawn"],"promotion cancellation returns focus",child)
         assert event_hash(log,"promotion")==before
+        probe_until(lambda:f if (f := stable_layout(app,log,100)) and f["slot_height"] == initial_fit["slot_height"] else None,
+                    "restored board slot after modal",child)
         request()
         key("q")
         probe_until(lambda:position(app,"A8","A8 white queen") and position(app,"A7","A7 empty"),"explicit keyboard Queen",child)

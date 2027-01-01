@@ -140,6 +140,9 @@ struct NativeBoard {
     high_contrast: bool,
     scale: u32,
     dark: bool,
+    board_square_side: u32,
+    layout_ready: bool,
+    last_layout_receipt: Option<(u32, u32, u32, u32)>,
 }
 impl NativeBoard {
     fn new(
@@ -191,6 +194,9 @@ impl NativeBoard {
             high_contrast: false,
             scale: 100,
             dark,
+            board_square_side: 25,
+            layout_ready: false,
+            last_layout_receipt: None,
         };
         this.audit_state("initial", "ready");
         if probe {
@@ -228,7 +234,7 @@ impl NativeBoard {
         let Some(probe) = &mut self.frame_probe else {
             return;
         };
-        if probe.record_first_observed_frame(self.render_serial) {
+        if self.layout_ready && probe.record_first_observed_frame(self.render_serial) {
             self.frame_probe_next(window, cx);
         } else if probe.retry_startup_callback() {
             cx.notify();
@@ -687,11 +693,11 @@ impl NativeBoard {
     }
 
     fn promotion_panel(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut row = div().flex().flex_wrap().gap_2();
+        let factor = self.scale as f32 / 100.;
+        let mut row = div().flex().flex_wrap().gap(px(6.));
         for (i, (promotion, name)) in PROMOTIONS.iter().copied().enumerate() {
             row = row.child(
-                Button::new(("promote", i))
-                    .label(name)
+                scaled_button(("promote", i), name, factor)
                     .track_focus(&self.choice_focus[i])
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.promotion(Some(promotion), window, cx)
@@ -699,60 +705,101 @@ impl NativeBoard {
             );
         }
         row = row.child(
-            Button::new("cancel-promotion")
-                .label("Cancel")
+            scaled_button("cancel-promotion", "Cancel", factor)
                 .track_focus(&self.choice_focus[4])
                 .on_click(cx.listener(|this, _, window, cx| this.promotion(None, window, cx))),
         );
         div()
             .id("promotion-dialog")
+            .flex_none()
+            .max_w_full()
             .role(Role::Dialog)
             .aria_label("Choose promotion")
             .on_key_down(
                 cx.listener(|this, event, window, cx| this.promotion_key(event, window, cx)),
             )
-            .p_3()
+            .p(px(8.))
             .rounded_lg()
             .border_1()
             .border_color(rgb(0x697083))
             .flex()
             .flex_col()
-            .gap_2()
-            .child(div().font_semibold().child("Choose promotion"))
+            .gap(px(6.))
+            .child(
+                div()
+                    .font_semibold()
+                    .text_size(px(16. * factor))
+                    .child("Choose promotion"),
+            )
             .child(row)
             .focus_trap("promotion-focus-trap", &self.promotion_panel_focus)
             .into_any_element()
     }
 }
+// GPUI Kit's RootPlugin resets the window rem size to the theme font on
+// prepare; use explicit actual text/control pixels for this local user setting.
+fn scaled_button(id: impl Into<ElementId>, label: &str, factor: f32) -> Button {
+    Button::new(id)
+        .with_size(gpui_kit::component::Size::Large)
+        .h(px(40. * factor))
+        .accessibility_label(label.to_owned())
+        .child(div().text_size(px(16. * factor)).child(label.to_owned()))
+}
+
+fn square_side_for_slot(width: u32, height: u32) -> u32 {
+    (width.min(height) / 8).clamp(1, 256)
+}
+
+impl NativeBoard {
+    fn observed_board_slot(&mut self, width: u32, height: u32, cx: &mut Context<Self>) {
+        let side = square_side_for_slot(width, height);
+        if self.board_square_side != side {
+            self.board_square_side = side;
+            self.layout_ready = false;
+            cx.notify();
+            return;
+        }
+        self.layout_ready = true;
+        let receipt = (width, height, side, self.scale);
+        if self.last_layout_receipt != Some(receipt) {
+            self.last_layout_receipt = Some(receipt);
+            if self.audit {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "type": "native-layout-fit",
+                        "slot_width": width,
+                        "slot_height": height,
+                        "square_side": side,
+                        "text_scale": self.scale,
+                    })
+                );
+            }
+        }
+    }
+}
+
 impl Render for NativeBoard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_serial += 1;
-        let size = window.viewport_size();
-        let w = f32::from(size.width);
-        let h = f32::from(size.height);
-        // Match the rem-scaled padding and wrapping toolbar reserve. The
-        // board remains square and uses the maximum remaining safe space;
-        // genuine narrow windows reflow rather than adding horizontal scroll.
+        // Use the measured flexible slot after the real toolbar/status/modal
+        // consume space. No guessed rem-scaled vertical reservation.
         let factor = self.scale as f32 / 100.;
-        let extra = if self.pending.is_some() {
-            90. * factor
-        } else {
-            0.
-        };
-        let reserved = (if w < 620. * factor { 166. } else { 116. }) * factor + extra;
-        let side = ((w - 24. * factor).min(h - reserved).clamp(200., 2048.) / 8.).floor();
+        let side = self.board_square_side as f32;
+        let weak = cx.weak_entity();
         let fg = if self.dark { 0xf2f4f7 } else { 0x17202a };
         let bg = if self.dark { 0x12161b } else { 0xf7f8fa };
         let blocked = self.pending.is_some();
         let toolbar = div()
+            .flex_none()
+            .w_full()
             .flex()
             .flex_wrap()
             .justify_center()
             .items_center()
-            .gap_2()
+            .gap(px(6.))
             .child(
-                Button::new("reset")
-                    .label("Reset")
+                scaled_button("reset", "Reset", factor)
                     .disabled(blocked)
                     .tab_stop(!blocked)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -768,8 +815,7 @@ impl Render for NativeBoard {
                     })),
             )
             .child(
-                Button::new("undo")
-                    .label("Undo")
+                scaled_button("undo", "Undo", factor)
                     .disabled(blocked)
                     .tab_stop(!blocked)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -783,8 +829,7 @@ impl Render for NativeBoard {
                     })),
             )
             .child(
-                Button::new("redo")
-                    .label("Redo")
+                scaled_button("redo", "Redo", factor)
                     .disabled(blocked)
                     .tab_stop(!blocked)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -798,8 +843,7 @@ impl Render for NativeBoard {
                     })),
             )
             .child(
-                Button::new("flip")
-                    .label("Flip board")
+                scaled_button("flip", "Flip board", factor)
                     .disabled(blocked)
                     .tab_stop(!blocked)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -816,40 +860,88 @@ impl Render for NativeBoard {
                     })),
             )
             .child(
-                Button::new("contrast")
-                    .label(if self.high_contrast {
+                scaled_button(
+                    "contrast",
+                    if self.high_contrast {
                         "Standard contrast"
                     } else {
                         "High contrast"
-                    })
-                    .disabled(blocked)
-                    .tab_stop(!blocked)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.high_contrast = !this.high_contrast;
-                        cx.notify();
-                    })),
+                    },
+                    factor,
+                )
+                .disabled(blocked)
+                .tab_stop(!blocked)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.high_contrast = !this.high_contrast;
+                    cx.notify();
+                })),
             )
             .child(
-                Button::new("text-size")
-                    .label(if self.scale == 100 {
+                scaled_button(
+                    "text-size",
+                    if self.scale == 100 {
                         "200% text"
                     } else {
                         "100% text"
-                    })
-                    .disabled(blocked)
-                    .tab_stop(!blocked)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.scale = if this.scale == 100 { 200 } else { 100 };
-                        window.set_rem_size(px(16. * this.scale as f32 / 100.));
-                        cx.notify();
-                    })),
+                    },
+                    factor,
+                )
+                .disabled(blocked)
+                .tab_stop(!blocked)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.scale = if this.scale == 100 { 200 } else { 100 };
+                    cx.notify();
+                })),
             );
         let side_to_move = match self.model.side_to_move() {
             Color::White => "White to move",
             Color::Black => "Black to move",
         };
         let board = self.board(side, window, cx);
+        let status = div()
+            .flex_none()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .justify_center()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .font_semibold()
+                    .text_size(px(16. * factor))
+                    .child(side_to_move),
+            )
+            .child(
+                LiveRegion::new("board-status", self.message.clone())
+                    .font_semibold()
+                    .text_size(px(16. * factor)),
+            );
+        // The absolute child does not participate in the slot's flex sizing.
+        // Parent prepaint gives the actual remaining width and height, then
+        // one deferred update changes only the quantized square size.
+        let board_slot = div().relative().w_full().flex_1().min_h(px(200.)).child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(board),
+        );
         div()
+            .on_children_prepainted(move |bounds, window, app| {
+                if let Some(slot) = bounds.get(2) {
+                    let width = f32::from(slot.size.width).max(0.) as u32;
+                    let height = f32::from(slot.size.height).max(0.) as u32;
+                    let weak = weak.clone();
+                    window.defer(app, move |_, app| {
+                        let _ = weak.update(app, |this, cx| {
+                            this.observed_board_slot(width, height, cx);
+                        });
+                    });
+                }
+            })
             .id("root-scroll")
             .size_full()
             .bg(rgb(bg))
@@ -858,18 +950,12 @@ impl Render for NativeBoard {
             .flex()
             .flex_col()
             .items_center()
-            .gap_3()
-            .p_3()
+            .gap(px(8.))
+            .p(px(12.))
             .child(toolbar)
-            .child(
-                div()
-                    .font_semibold()
-                    .text_size(rems(1.0))
-                    .child(side_to_move),
-            )
-            .child(board)
+            .child(status)
+            .child(board_slot)
             .when_some(self.pending, |this, _| this.child(self.promotion_panel(cx)))
-            .child(LiveRegion::new("board-status", self.message.clone()).font_semibold())
     }
 }
 
@@ -921,7 +1007,24 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Orientation, PIECES, algebraic, high_contrast_svg, visual_square};
+    use super::{
+        Orientation, PIECES, algebraic, high_contrast_svg, square_side_for_slot, visual_square,
+    };
+
+    #[test]
+    fn measured_slot_uses_largest_whole_square_that_fits() {
+        for (width, height, expected) in [
+            (876, 680, 85),
+            (736, 640, 80),
+            (299, 401, 37),
+            (4096, 4096, 256),
+            (200, 200, 25),
+        ] {
+            assert_eq!(square_side_for_slot(width, height), expected);
+            let extent = expected * 8;
+            assert!(extent <= width.min(height));
+        }
+    }
     #[test]
     fn orientation_geometry_is_bijective_and_matches_a1_origin() {
         for orientation in [Orientation::White, Orientation::Black] {
