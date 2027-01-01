@@ -1,0 +1,509 @@
+//! Experimental native egui board presentation, not a production API.
+//! All chess state, rules and legal move encoding belong to the shared model.
+#![forbid(unsafe_code)]
+use egui::{
+    Color32, Context, EventFilter, Id, Key, Modifiers, Pos2, Rect, Role as AxRole, Sense, Stroke,
+    StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
+    accesskit::{Action, Live},
+};
+use gigaboard_rs::{BoardAction, BoardModel, Color, Orientation, PieceView, Promotion, Role};
+
+/// Presentation colors, independently configurable without changing chess state.
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub light: Color32,
+    pub dark: Color32,
+    pub last: Color32,
+    pub selection: Color32,
+    pub destination: Color32,
+    pub capture: Color32,
+    pub coordinate_light: Color32,
+    pub coordinate_dark: Color32,
+    pub focus: Color32,
+}
+impl Default for Palette {
+    fn default() -> Self {
+        Self {
+            light: Color32::from_rgb(238, 238, 210),
+            dark: Color32::from_rgb(118, 150, 86),
+            last: Color32::from_rgba_unmultiplied(255, 255, 51, 115),
+            selection: Color32::from_rgba_unmultiplied(255, 255, 51, 140),
+            destination: Color32::from_black_alpha(36),
+            capture: Color32::from_black_alpha(77),
+            coordinate_light: Color32::from_rgb(118, 150, 86),
+            coordinate_dark: Color32::from_rgb(238, 238, 210),
+            focus: Color32::from_rgb(17, 81, 177),
+        }
+    }
+}
+impl Palette {
+    pub fn high_contrast() -> Self {
+        Self {
+            light: Color32::WHITE,
+            dark: Color32::from_rgb(100, 120, 130),
+            last: Color32::from_rgb(221, 212, 116),
+            selection: Color32::from_rgb(147, 207, 255),
+            destination: Color32::from_rgb(12, 38, 50),
+            capture: Color32::from_rgb(172, 15, 15),
+            coordinate_light: Color32::BLACK,
+            coordinate_dark: Color32::WHITE,
+            focus: Color32::from_rgb(20, 45, 160),
+        }
+    }
+}
+
+/// One independent board widget instance. The host owns its model.
+pub struct BoardWidget {
+    id: Id,
+    pub palette: Palette,
+    drag: Option<u8>,
+    promotion: Option<(u8, u8)>,
+    promotion_focus_pending: bool,
+    restore_focus: bool,
+    pub status: String,
+    pub action_count: u64,
+    pub last_action: Option<BoardAction>,
+}
+impl BoardWidget {
+    pub fn new(id: impl std::hash::Hash) -> Self {
+        Self {
+            id: Id::new(id),
+            palette: Palette::default(),
+            drag: None,
+            promotion: None,
+            promotion_focus_pending: false,
+            restore_focus: false,
+            status: "White to move".into(),
+            action_count: 0,
+            last_action: None,
+        }
+    }
+    fn cell_id(&self, square: u8) -> Id {
+        self.id.with(("square", square))
+    }
+    fn record(
+        &mut self,
+        result: Result<BoardAction, gigaboard_rs::ModelError>,
+        model: &BoardModel,
+    ) {
+        self.action_count += 1;
+        match result {
+            Ok(action) => {
+                self.last_action = Some(action);
+                self.status = match action {
+                    BoardAction::Selected(square) => {
+                        format!("Selected {}", model.square_label(square))
+                    }
+                    BoardAction::Deselected => "Selection cleared".into(),
+                    BoardAction::Moved { from, to, .. } => format!(
+                        "Played {} to {}. {} to move.",
+                        square_name(from),
+                        square_name(to),
+                        if model.side_to_move() == Color::White {
+                            "White"
+                        } else {
+                            "Black"
+                        }
+                    ),
+                    BoardAction::PromotionRequired { from, to } => {
+                        self.promotion = Some((from, to));
+                        self.promotion_focus_pending = true;
+                        "Choose a promotion piece".into()
+                    }
+                    BoardAction::Rejected => "Illegal move. Position unchanged.".into(),
+                    BoardAction::Unchanged => "Position unchanged.".into(),
+                };
+            }
+            Err(error) => {
+                self.last_action = None;
+                self.status = format!("Board action failed: {error}");
+            }
+        }
+    }
+
+    /// Paint and interact with a square board, including stable semantic grid cells.
+    /// The board size is in logical points; actual renderer presentation latency
+    /// is deliberately not inferred from this method's return time.
+    pub fn show(&mut self, ui: &mut Ui, model: &mut BoardModel, side: f32) {
+        let side = side.max(32.0);
+        let (_, rect) = ui.allocate_space(Vec2::splat(side));
+        let square_size = side / 8.0;
+        let mut grid = ui.new_child(
+            UiBuilder::new()
+                .scope_id(self.id)
+                .max_rect(rect)
+                .accessibility_role(AxRole::Grid)
+                .accessibility_label("Chessboard"),
+        );
+        grid.ctx().accesskit_node_builder(grid.id(), |node| {
+            node.set_row_count(8);
+            node.set_column_count(8);
+        });
+        let orient = model.orientation();
+        let focus_id = self.cell_id(model.focused_square());
+        let keyboard_active = grid.ctx().memory(|m| m.has_focus(focus_id));
+        if self.promotion.is_none() && (keyboard_active || self.restore_focus) {
+            if self.restore_focus {
+                grid.ctx().memory_mut(|m| m.request_focus(focus_id));
+                self.restore_focus = false;
+            }
+            grid.ctx().memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    focus_id,
+                    EventFilter {
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        escape: true,
+                        tab: false,
+                    },
+                )
+            });
+            let direction = [
+                (Key::ArrowLeft, -1, 0),
+                (Key::ArrowRight, 1, 0),
+                (Key::ArrowUp, 0, -1),
+                (Key::ArrowDown, 0, 1),
+            ]
+            .into_iter()
+            .find_map(|(key, x, y)| {
+                grid.ctx()
+                    .input_mut(|input| input.consume_key(Modifiers::NONE, key))
+                    .then_some((x, y))
+            });
+            if let Some((x, y)) = direction {
+                let square = model.focus_step(x, y);
+                grid.ctx()
+                    .memory_mut(|m| m.request_focus(self.cell_id(square)));
+                grid.ctx().request_repaint();
+            }
+            if grid
+                .ctx()
+                .input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+            {
+                model.cancel_selection();
+                self.drag = None;
+                self.status = "Board navigation exited".into();
+                grid.ctx()
+                    .memory_mut(|m| m.surrender_focus(self.cell_id(model.focused_square())));
+            }
+        }
+
+        let selected = model.selected_square();
+        let targets = model.legal_targets();
+        let last = model.last_move();
+        let pending = self.promotion.is_some();
+        let mut action = None;
+        let mut drag_started = None;
+        let mut drag_ended = None;
+        for row in 0..8_u8 {
+            let row_rect = Rect::from_min_size(
+                rect.min + Vec2::new(0.0, row as f32 * square_size),
+                Vec2::new(side, square_size),
+            );
+            let cells = grid.new_child(
+                UiBuilder::new()
+                    .id_salt(("row", row))
+                    .max_rect(row_rect)
+                    .accessibility_role(AxRole::Row),
+            );
+            cells
+                .ctx()
+                .accesskit_node_builder(cells.id(), |node| node.set_row_index(row as usize));
+            for col in 0..8_u8 {
+                let sq = square_at_display(col, row, orient);
+                let cell = Rect::from_min_size(
+                    rect.min + Vec2::new(col as f32 * square_size, row as f32 * square_size),
+                    Vec2::splat(square_size),
+                );
+                let id = self.cell_id(sq);
+                // Non-current cells remain click/drag/AT-action targets but do not
+                // enter egui's keyboard Tab order. Focus requests from AT are
+                // handled explicitly below, without moving a piece.
+                let mut sense = Sense::CLICK | Sense::DRAG;
+                if sq == model.focused_square() {
+                    sense |= Sense::FOCUSABLE;
+                }
+                if pending {
+                    sense = Sense::hover();
+                }
+                let response = cells.interact(cell, id, sense);
+                let label = model.square_label(sq);
+                response.widget_info(|| WidgetInfo::labeled(AxRole::GridCell, !pending, &label));
+                cells.ctx().accesskit_node_builder(id, |node| {
+                    node.set_row_index(row as usize);
+                    node.set_column_index(col as usize);
+                    node.set_selected(selected == Some(sq));
+                    if !pending {
+                        // Focus is exposed to assistive technology separately from
+                        // the one focusable tab stop in egui's internal traversal.
+                        node.add_action(Action::Focus);
+                    } else {
+                        node.set_disabled();
+                    }
+                });
+                if !pending
+                    && cells
+                        .ctx()
+                        .input(|i| i.has_accesskit_action_request(id, Action::Focus))
+                {
+                    let _ = model.focus_square(sq);
+                    cells.ctx().memory_mut(|m| m.request_focus(id));
+                    cells.ctx().request_repaint();
+                }
+                let is_dark = (sq % 8 + sq / 8) % 2 == 0;
+                let painter = cells.painter();
+                painter.rect_filled(
+                    cell,
+                    0.0,
+                    if is_dark {
+                        self.palette.dark
+                    } else {
+                        self.palette.light
+                    },
+                );
+                if last.is_some_and(|(from, to)| sq == from || sq == to) {
+                    painter.rect_filled(cell, 0.0, self.palette.last);
+                }
+                if selected == Some(sq) {
+                    painter.rect_filled(cell, 0.0, self.palette.selection);
+                }
+                if targets.contains(&sq) {
+                    if model.piece_at(sq).is_some() {
+                        painter.circle_stroke(
+                            cell.center(),
+                            square_size * 0.43,
+                            Stroke::new((square_size * 0.07).max(1.0), self.palette.capture),
+                        );
+                    } else {
+                        painter.circle_filled(
+                            cell.center(),
+                            square_size * 0.13,
+                            self.palette.destination,
+                        );
+                    }
+                }
+                if self.drag != Some(sq) {
+                    if let Some(piece) = model.piece_at(sq) {
+                        paint_piece(&cells, cell.shrink(square_size * 0.025), piece);
+                    }
+                }
+                // Focus marker only while keyboard/accessibility focus is actually
+                // on the board; last move and selection are distinct overlays.
+                if response.has_focus() {
+                    painter.rect_stroke(
+                        cell.shrink(1.0),
+                        0.0,
+                        Stroke::new((square_size * 0.055).max(2.0), Color32::WHITE),
+                        StrokeKind::Inside,
+                    );
+                    painter.rect_stroke(
+                        cell.shrink(3.0),
+                        0.0,
+                        Stroke::new((square_size * 0.04).max(2.0), self.palette.focus),
+                        StrokeKind::Inside,
+                    );
+                    cells.ctx().memory_mut(|m| {
+                        m.set_focus_lock_filter(
+                            id,
+                            EventFilter {
+                                horizontal_arrows: true,
+                                vertical_arrows: true,
+                                escape: true,
+                                tab: false,
+                            },
+                        )
+                    });
+                }
+                if !pending
+                    && response.drag_started()
+                    && model
+                        .piece_at(sq)
+                        .is_some_and(|p| p.color == model.side_to_move())
+                {
+                    drag_started = Some(sq);
+                }
+                if !pending && response.drag_stopped() && self.drag == Some(sq) {
+                    drag_ended = Some((sq, response.interact_pointer_pos()));
+                } else if !pending && response.clicked() && self.drag.is_none() {
+                    action = Some(sq);
+                }
+            }
+        }
+        // No board mutation during the draw traversal; one accepted intent per
+        // event, and a repaint after state changes.
+        if let Some(sq) = drag_started {
+            if model.selected_square() != Some(sq) {
+                let result = model.select_square(sq);
+                self.record(result, model);
+            }
+            self.drag = Some(sq);
+            grid.ctx().request_repaint();
+        }
+        if let Some((from, released_at)) = drag_ended {
+            self.drag = None;
+            let pointer = released_at.or_else(|| grid.ctx().input(|i| i.pointer.interact_pos()));
+            if let Some(to) = pointer.and_then(|p| display_hit(p, rect, orient)) {
+                let result = model.attempt_move(from, to, None);
+                self.record(result, model);
+                let _ = model.focus_square(to);
+            } else {
+                model.cancel_selection();
+                self.status = "Move cancelled outside the board".into();
+            }
+            self.restore_focus = true;
+            grid.ctx().request_repaint();
+        } else if let Some(sq) = action {
+            let result = model.select_square(sq);
+            self.record(result, model);
+            self.restore_focus = true;
+            grid.ctx().request_repaint();
+        }
+        if let Some(sq) = self.drag {
+            if let (Some(piece), Some(pointer)) = (
+                model.piece_at(sq),
+                grid.ctx().input(|i| i.pointer.interact_pos()),
+            ) {
+                paint_piece(
+                    &grid,
+                    Rect::from_center_size(pointer, Vec2::splat(square_size)),
+                    piece,
+                );
+            }
+        }
+        // Coordinate labels are decorative (each cell already has its full
+        // coordinate and occupant in the accessible name).
+        for col in 0..8_u8 {
+            let sq = square_at_display(col, 7, orient);
+            grid.painter().text(
+                rect.left_bottom() + Vec2::new((col as f32 + 0.94) * square_size, -2.0),
+                egui::Align2::RIGHT_BOTTOM,
+                char::from(b'a' + sq % 8),
+                egui::FontId::proportional((square_size * 0.18).clamp(8.0, 14.0)),
+                if (sq % 8 + sq / 8) % 2 == 0 {
+                    self.palette.coordinate_dark
+                } else {
+                    self.palette.coordinate_light
+                },
+            );
+        }
+        for row in 0..8_u8 {
+            let sq = square_at_display(0, row, orient);
+            grid.painter().text(
+                rect.left_top() + Vec2::new(2.0, row as f32 * square_size + 2.0),
+                egui::Align2::LEFT_TOP,
+                char::from(b'1' + sq / 8),
+                egui::FontId::proportional((square_size * 0.18).clamp(8.0, 14.0)),
+                if (sq % 8 + sq / 8) % 2 == 0 {
+                    self.palette.coordinate_dark
+                } else {
+                    self.palette.coordinate_light
+                },
+            );
+        }
+        self.show_promotion(ui.ctx(), model);
+    }
+
+    fn show_promotion(&mut self, ctx: &Context, model: &mut BoardModel) {
+        let Some((from, to)) = self.promotion else {
+            return;
+        };
+        let mut chosen = None;
+        let take_focus = std::mem::take(&mut self.promotion_focus_pending);
+        let mut cancel = false;
+        // A modal blocks pointer and keyboard navigation to the underlying board.
+        egui::Modal::new(self.id.with("promotion")).show(ctx, |ui| {
+            ui.heading("Promote pawn");
+            ui.label("Choose the new piece");
+            ui.horizontal_wrapped(|ui| {
+                for (role, name) in [
+                    (Promotion::Queen, "Queen"),
+                    (Promotion::Rook, "Rook"),
+                    (Promotion::Bishop, "Bishop"),
+                    (Promotion::Knight, "Knight"),
+                ] {
+                    let response = ui.add_sized([88.0, 44.0], egui::Button::new(name));
+                    if take_focus && role == Promotion::Queen {
+                        response.request_focus();
+                    }
+                    if response.clicked() {
+                        chosen = Some(role);
+                    }
+                }
+            });
+            cancel = ui
+                .add_sized([88.0, 44.0], egui::Button::new("Cancel"))
+                .clicked();
+        });
+        cancel |= ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        if cancel {
+            self.promotion = None;
+            model.cancel_selection();
+            self.restore_focus = true;
+            self.status = "Promotion cancelled".into();
+            ctx.request_repaint();
+        } else if let Some(role) = chosen {
+            self.promotion = None;
+            let result = model.attempt_move(from, to, Some(role));
+            self.record(result, model);
+            self.restore_focus = true;
+            ctx.request_repaint();
+        }
+    }
+
+    /// Explicit status node for accepted/rejected actions, not per-frame chatter.
+    pub fn show_status(&self, ui: &mut Ui) {
+        let response = ui.add(egui::Label::new(&self.status).sense(Sense::hover()));
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_role(AxRole::Status);
+            node.set_label(self.status.clone());
+            node.set_live(Live::Polite);
+            node.set_live_atomic();
+        });
+    }
+}
+
+pub fn square_at_display(col: u8, row: u8, orientation: Orientation) -> u8 {
+    match orientation {
+        Orientation::White => (7 - row) * 8 + col,
+        Orientation::Black => row * 8 + (7 - col),
+    }
+}
+pub fn display_hit(p: Pos2, rect: Rect, orientation: Orientation) -> Option<u8> {
+    // Exclude bottom/right boundary (which belongs outside the board).
+    if p.x < rect.left() || p.y < rect.top() || p.x >= rect.right() || p.y >= rect.bottom() {
+        return None;
+    }
+    let col = ((p.x - rect.left()) * 8.0 / rect.width()) as u8;
+    let row = ((p.y - rect.top()) * 8.0 / rect.height()) as u8;
+    (col < 8 && row < 8).then(|| square_at_display(col, row, orientation))
+}
+fn square_name(sq: u8) -> String {
+    format!("{}{}", char::from(b'A' + sq % 8), char::from(b'1' + sq / 8))
+}
+fn paint_piece(ui: &Ui, rect: Rect, piece: PieceView) {
+    macro_rules! asset {
+        ($name:literal) => {
+            (
+                concat!("bytes://gigaboard/", $name),
+                include_bytes!(concat!("../../../assets/pieces/", $name)).as_slice(),
+            )
+        };
+    }
+    let (uri, bytes) = match (piece.color, piece.role) {
+        (Color::White, Role::King) => asset!("wK.svg"),
+        (Color::White, Role::Queen) => asset!("wQ.svg"),
+        (Color::White, Role::Rook) => asset!("wR.svg"),
+        (Color::White, Role::Bishop) => asset!("wB.svg"),
+        (Color::White, Role::Knight) => asset!("wN.svg"),
+        (Color::White, Role::Pawn) => asset!("wP.svg"),
+        (Color::Black, Role::King) => asset!("bK.svg"),
+        (Color::Black, Role::Queen) => asset!("bQ.svg"),
+        (Color::Black, Role::Rook) => asset!("bR.svg"),
+        (Color::Black, Role::Bishop) => asset!("bB.svg"),
+        (Color::Black, Role::Knight) => asset!("bN.svg"),
+        (Color::Black, Role::Pawn) => asset!("bP.svg"),
+    };
+    egui::Image::from_bytes(uri, bytes)
+        .fit_to_exact_size(rect.size())
+        .paint_at(ui, rect);
+}
