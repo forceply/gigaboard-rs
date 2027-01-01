@@ -19,6 +19,7 @@ import subprocess
 import time
 
 from PIL import Image
+from Xlib import X, display
 import gi
 gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi, Gio, GLib
@@ -192,14 +193,113 @@ def fit_board(app,window,child):
     raise AssertionError(f"could not match actual board extent: {fitted['board']}")
 
 
-def capture(window,board):
+class PersistentX11:
+    """One calibrated X11 connection; no subprocess inside measured input/capture.
+
+    Only the explicit 24/32-depth, 32bpp, little-endian TrueColor format on
+    the disposable Xvfb server is admitted. RGB normalization is later
+    required to match the previous stable ImageMagick capture byte-for-byte.
+    """
+    def __init__(self):
+        self.conn=display.Display()
+        assert self.conn.has_extension("XTEST"), "XTEST unavailable"
+        self.screen=self.conn.screen()
+        self.root=self.screen.root
+        info=self.conn.display.info
+        assert info.image_byte_order==X.LSBFirst, "unqualified X11 byte order"
+        self.formats={p.depth:(p.bits_per_pixel,p.scanline_pad) for p in info.pixmap_formats}
+        self.windows={}
+
+    def window(self, identifier):
+        if identifier not in self.windows:
+            w=self.conn.create_resource_object("window",int(identifier))
+            depth=w.get_geometry().depth
+            attrs=w.get_attributes()
+            visual_id=int(getattr(attrs.visual,"id",attrs.visual))
+            visuals=[v for d in self.screen.allowed_depths if d.depth==depth
+                     for v in d.visuals if v.visual_id==visual_id]
+            assert len(visuals)==1 and depth in (24,32) and self.formats.get(depth)==(32,32)
+            v=visuals[0]
+            assert v.visual_class==X.TrueColor and v.bits_per_rgb_value==8
+            assert (v.red_mask,v.green_mask,v.blue_mask)==(0xff0000,0xff00,0xff)
+            self.windows[identifier]=(w,{"depth":depth,"bits_per_pixel":32,
+                                         "scanline_pad":32,"byte_order":"LSBFirst",
+                                         "visual_id":visual_id,"red_mask":v.red_mask,
+                                         "green_mask":v.green_mask,"blue_mask":v.blue_mask})
+        return self.windows[identifier]
+
+    def forget(self,identifier):
+        # XIDs can be reused across the isolated sequential app processes.
+        self.windows.pop(identifier,None)
+
+    def pointer(self,identifier,bounds,window_geometry):
+        w,_=self.window(identifier)
+        x,y,width,height=bounds
+        local=(x+width//2,y+height//2)
+        absolute=(window_geometry[0]+local[0],window_geometry[1]+local[1])
+        self.conn.xtest_fake_input(X.MotionNotify,x=absolute[0],y=absolute[1],root=self.root.id)
+        self.conn.flush()
+        self.conn.sync()
+        actual=w.query_pointer()
+        assert actual.same_screen and (actual.win_x,actual.win_y)==local and (actual.root_x,actual.root_y)==absolute, (
+            "pointer not proven in exact native window",local,absolute,actual
+        )
+
+    def click(self):
+        # Controlled real press + release with explicit five-millisecond
+        # dwell. XSync is server acknowledgement, not app/frame completion.
+        cpu=time.process_time_ns()
+        start=time.monotonic_ns()
+        self.conn.xtest_fake_input(X.ButtonPress,detail=1)
+        try:
+            self.conn.flush()
+            self.conn.sync()
+            press_ack=time.monotonic_ns()
+            time.sleep(.005)
+        finally:
+            release_start=time.monotonic_ns()
+            self.conn.xtest_fake_input(X.ButtonRelease,detail=1)
+            self.conn.flush()
+            self.conn.sync()
+            release_ack=time.monotonic_ns()
+        return {"start_ns":start,"press_ack_ns":press_ack,"release_start_ns":release_start,
+                "release_ack_ns":release_ack,"cpu_ms":(time.process_time_ns()-cpu)/1e6}
+
+    def noop_sync(self):
+        cpu=time.process_time_ns()
+        start=time.monotonic_ns()
+        self.conn.flush()
+        self.conn.sync()
+        return {"elapsed_ms":(time.monotonic_ns()-start)/1e6,"cpu_ms":(time.process_time_ns()-cpu)/1e6}
+
+    def capture(self,identifier,board):
+        w,format_receipt=self.window(identifier)
+        x,y,width,height=board
+        cpu=time.process_time_ns()
+        start=time.monotonic_ns()
+        reply=w.get_image(x,y,width,height,X.ZPixmap,0xffffffff)
+        reply_end=time.monotonic_ns()
+        assert reply is not None and reply.depth==format_receipt["depth"]
+        assert len(reply.data)==width*height*4, "unqualified X11 image byte layout"
+        data=Image.frombytes("RGB",(width,height),reply.data,"raw","BGRX").tobytes()
+        end=time.monotonic_ns()
+        assert len(data)==width*height*3
+        return data,start,end,{"xgetimage_ms":(reply_end-start)/1e6,
+                               "rgb_conversion_ms":(end-reply_end)/1e6,
+                               "cpu_ms":(time.process_time_ns()-cpu)/1e6}
+
+    def close(self):
+        self.conn.close()
+
+
+def old_reference_capture(window,board):
+    # One untimed crosscheck per stable session; never used for measured
+    # actions or new latency claims.
     x,y,w,h=board
-    start=time.monotonic_ns()
     data=subprocess.check_output(["import","-window",str(window),"-crop",f"{w}x{h}+{x}+{y}",
                                   "-depth","8","rgb:-"],timeout=12)
-    end=time.monotonic_ns()
-    assert len(data)==w*h*3, f"capture byte size {len(data)} vs {w*h*3}"
-    return data,start,end
+    assert len(data)==w*h*3
+    return data
 
 
 def roi_rect(board, cell):
@@ -254,52 +354,57 @@ def state_matches(record,digest,selected):
     return record is not None and record["board96_sha256"]==digest and record["selected"]==selected
 
 
-def stable_capture(window,board,child):
+def stable_capture(x11,window,board,child):
     previous=None
     def sample():
         nonlocal previous
-        now,_,_=capture(window,board)
+        now,_,_,_=x11.capture(window,board)
         result=now if now==previous else None
         previous=now
         return result
     return wait(sample,"stable board pixels",child)
 
 
-def pointer(window,bounds):
-    x,y,w,h=bounds
-    command("xdotool","mousemove","--window",window,x+w//2,y+h//2)
-
-
-def measured_action(app,window,grid,reader,child,action,target,roi_squares,digest,selected,proof=None):
-    # Do not time a changed layout, since matched board pixels and true
-    # stable actionable geometry are part of the comparison contract.
+def measured_action(x11,app,window,grid,reader,child,action,target,roi_squares,digest,selected,proof=None):
+    # Preserve exact measured 512px geometry around every action.
     current=stable_grid(app,window,child)
-    assert current["board"]==grid["board"] and current["window"]==grid["window"], (action,current["board"],grid["board"])
+    assert current["board"]==grid["board"] and current["window"]==grid["window"]
     assert all(current["cells"][sq]["local"]==grid["cells"][sq]["local"] for sq in SQUARES)
     board=grid["board"]
-    pointer(window,target)
-    before=stable_capture(window,board,child)
+    x11.pointer(window,target,grid["window"])
+    before=stable_capture(x11,window,board,child)
     regions=[roi_rect(board,grid["cells"][s]["local"]) for s in roi_squares]
-    start=time.monotonic_ns()
-    command("xdotool","click",1)
-    dispatch_end=time.monotonic_ns()
+    driver_cpu=time.process_time_ns()
+    dispatch=x11.click()
+    start=dispatch["start_ns"]
     captures=[]
     deadline=time.monotonic()+8
     while time.monotonic()<deadline:
         assert child.poll() is None
-        after,cap_start,cap_end=capture(window,board)
+        after,cap_start,cap_end,cap_metrics=x11.capture(window,board)
         state=reader.read()
         observed_end=time.monotonic_ns()
         counts=[changed_pixels(before,after,board[2],r) for r in regions]
-        captures.append({"start_ms":(cap_start-start)/1e6,"end_ms":(cap_end-start)/1e6,
-                         "roi_changed_pixels":counts,"observed_digest":state and state.get("board96_sha256")})
+        captures.append({"start_ns":cap_start,"end_ns":cap_end,
+                         "start_ms":(cap_start-start)/1e6,"end_ms":(cap_end-start)/1e6,
+                         **cap_metrics,"roi_changed_pixels":counts,
+                         "observed_digest":state and state.get("board96_sha256")})
         if min(counts)>=16 and state_matches(state,digest,selected):
+            cpu_ms=(time.process_time_ns()-driver_cpu)/1e6
             observed=stable_grid(app,window,child)
             assert observed["board"]==grid["board"] and observed["window"]==grid["window"]
             assert all(observed["cells"][sq]["local"]==grid["cells"][sq]["local"] for sq in SQUARES)
             result={"action":action,"elapsed_ms":(observed_end-start)/1e6,
-                    "dispatch_ms":(dispatch_end-start)/1e6,"captures":captures,
-                    "before_pixels_sha256":sha(before),"after_pixels_sha256":sha(after),
+                    "dispatch_timestamps_ns":{k:v for k,v in dispatch.items() if k.endswith("_ns")},
+                    "observed_end_ns":observed_end,
+                    "release_request_to_observed_ms":(observed_end-dispatch["release_start_ns"])/1e6,
+                    "release_ack_to_observed_ms":(observed_end-dispatch["release_ack_ns"])/1e6,
+                    "dispatch_ms":(dispatch["release_ack_ns"]-start)/1e6,
+                    "press_sync_ms":(dispatch["press_ack_ns"]-start)/1e6,
+                    "explicit_dwell_ms":(dispatch["release_start_ns"]-dispatch["press_ack_ns"])/1e6,
+                    "release_sync_ms":(dispatch["release_ack_ns"]-dispatch["release_start_ns"])/1e6,
+                    "dispatch_cpu_ms":dispatch["cpu_ms"],"driver_cpu_ms":cpu_ms,
+                    "captures":captures,"before_pixels_sha256":sha(before),"after_pixels_sha256":sha(after),
                     "board96_sha256":digest,"selected":selected}
             if proof:
                 for label,pixels in (("before",before),("after",after)):
@@ -332,19 +437,20 @@ def stop(child):
             child.wait(timeout=3)
 
 
-def session(tool,binary,out,warmups,iterations,idle,block,save):
+def session(x11,tool,binary,out,warmups,iterations,idle,block,save):
     log=out/f"{block}-{tool}.log"
     started=time.monotonic_ns()
     with log.open("w") as file:
         child=subprocess.Popen([str(binary),"--audit"],stdout=file,stderr=subprocess.STDOUT)
     reader=AuditReader(log)
+    window=None
     try:
         app=wait(lambda:owned_app(child.pid),"actual AT-SPI PID",child,25)
         window=wait(lambda:own_window(child,app,PINNED[tool]["title"]),"unique same-PID/titled/semantic window",child)
         command("xdotool","windowraise",window,"windowfocus","--sync",window)
         wait(lambda:state_matches(reader.read(),START,None),"initial exact Board96",child)
         initial_grid=stable_grid(app,window,child)
-        initial_image=stable_capture(window,initial_grid["board"],child)
+        initial_image=stable_capture(x11,window,initial_grid["board"],child)
         valid_board_image(initial_image,initial_grid)
         # This startup is individual and uses each prototype's unmatched
         # initial viewport, not a fair cold startup comparison.
@@ -361,14 +467,20 @@ def session(tool,binary,out,warmups,iterations,idle,block,save):
         command("xdotool","windowmove","--sync",window,120,90)
         grid=fit_board(app,window,child)
         assert grid["window"][:2]==[120,90]
-        image=stable_capture(window,grid["board"],child)
+        image=stable_capture(x11,window,grid["board"],child)
         valid_board_image(image,grid)
-        calibration=[]
+        old=old_reference_capture(window,grid["board"])
+        assert old==image, "persistent XGetImage RGB does not match stable original reference capture"
+        capture_calibration=[]; sync_calibration=[]
         for _ in range(20):
-            _,a,b=capture(window,grid["board"]); calibration.append((b-a)/1e6)
+            _,a,b,metrics=x11.capture(window,grid["board"])
+            capture_calibration.append(dict(metrics,elapsed_ms=(b-a)/1e6))
+            sync_calibration.append(x11.noop_sync())
         row={"type":"session","toolkit":tool,"block":block,"individual_startup_ms":startup_ms,
              "initial_window":initial_grid["window"],"grid":grid,"origin_receipts":origin_receipts,
-             "capture_calibration_ms":calibration,"initial_resource":process_stats(child.pid)}
+             "capture_format":x11.window(window)[1],"reference_rgb_sha256":sha(image),
+             "capture_calibration":capture_calibration,"noop_sync_calibration":sync_calibration,
+             "initial_resource":process_stats(child.pid)}
         save(row)
         for j in range(warmups+iterations):
             # Identical actual native pointer workflow and exact shared model
@@ -379,7 +491,7 @@ def session(tool,binary,out,warmups,iterations,idle,block,save):
                 ("undo",undo_button(app),["E2","E4"],START,None),
             ):
                 proof=out/f"{block}-{tool}-{name}" if j==warmups else None
-                sample=measured_action(app,window,grid,reader,child,name,target,rois,digest,selected,proof)
+                sample=measured_action(x11,app,window,grid,reader,child,name,target,rois,digest,selected,proof)
                 save(dict(sample,type="action",toolkit=tool,block=block,iteration=j,warmup=j<warmups))
             save({"type":"resources","toolkit":tool,"block":block,"iteration":j,**process_stats(child.pid)})
         before=process_stats(child.pid); t=time.monotonic_ns()
@@ -390,6 +502,8 @@ def session(tool,binary,out,warmups,iterations,idle,block,save):
     finally:
         reader.close()
         stop(child)
+        if window is not None:
+            x11.forget(window)
 
 
 def verify_provenance(path,binary,tool):
@@ -428,7 +542,7 @@ def main():
              "host":command("uname","-a"),
              "cpu_models":sorted({l.split(":",1)[1].strip() for l in Path("/proc/cpuinfo").read_text().splitlines() if l.startswith("model name")}),
              "cpu_count":os.cpu_count(),"total_memory":Path("/proc/meminfo").read_text().splitlines()[0],
-             "software_rendering_requested":True,"provenance":{}}
+             "software_rendering_requested":True,"capture_method":"persistent XGetImage BGRX to RGB; XTest press/release and XSync; explicit 5ms dwell","provenance":{}}
     samples=[]
     with (out/"raw.jsonl").open("x") as raw:
         def save(record):
@@ -447,17 +561,27 @@ def main():
                               GLib.Variant("(ssv)",("org.a11y.Status",prop,GLib.Variant("b",True))),
                               None,Gio.DBusCallFlags.NONE,5000,None)
             Atspi.init()
-            for number,order in enumerate(ORDER):
-                for tool in order:
-                    session(tool,getattr(a,tool).resolve(),out,a.warmups,a.iterations,a.idle,number,save)
+            x11=PersistentX11()
+            try:
+                for number,order in enumerate(ORDER):
+                    for tool in order:
+                        session(x11,tool,getattr(a,tool).resolve(),out,a.warmups,a.iterations,a.idle,number,save)
+            finally:
+                x11.close()
             summary["timings"]={}
             for tool in PINNED:
                 summary["timings"][tool]={}
                 for action in ("select_e2","move_e2e4","undo"):
                     values=sorted(r["elapsed_ms"] for r in samples if r["toolkit"]==tool and r["action"]==action)
                     assert len(values)==len(ORDER)*a.iterations
+                    rows=[r for r in samples if r["toolkit"]==tool and r["action"]==action]
                     summary["timings"][tool][action]={"count":len(values),"p50_ms":statistics.median(values),
-                        "p95_ms":values[(95*len(values)+99)//100-1],"p99_ms":values[(99*len(values)+99)//100-1]}
+                        "p95_ms":values[(95*len(values)+99)//100-1],"p99_ms":values[(99*len(values)+99)//100-1],
+                        "dispatch_p50_ms":statistics.median(r["dispatch_ms"] for r in rows),
+                        "release_request_to_observed_p50_ms":statistics.median(r["release_request_to_observed_ms"] for r in rows),
+                        "release_ack_to_observed_p50_ms":statistics.median(r["release_ack_to_observed_ms"] for r in rows),
+                        "driver_cpu_p50_ms":statistics.median(r["driver_cpu_ms"] for r in rows),
+                        "capture_xgetimage_p50_ms":statistics.median(c["xgetimage_ms"] for r in rows for c in r["captures"])}
             summary["paired_block_medians"]={}
             for action in ("select_e2","move_e2e4","undo"):
                 pairs=[]
