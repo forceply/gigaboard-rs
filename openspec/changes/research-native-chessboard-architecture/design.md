@@ -15,7 +15,7 @@ and all reuse requires a separate provenance-reviewed decision.
 
 Compare native candidates using a common admission matrix, not a predetermined
 winner. Investigate rendering/widget and host-integration possibilities such
-as egui/eframe, Iced, Slint, native platform bridges, lower-level
+as GPUI and GPUI Kit, egui/eframe, Iced, Slint, native platform bridges, lower-level
 winit/wgpu/vector rendering, and other credible maintained options discovered.
 These are research starting points, not dependencies or recommendations.
 Distinguish immediate/retained mode, drawing/layout, input/state ownership,
@@ -66,6 +66,17 @@ Require real VoiceOver/NVDA (and other supported AT where available) proof
 before endorsing accessibility; report unavailable device lanes, no fictional
 passes. Keep public fixtures small and reproducible; cooperate with PlyLab
 rather than duplicate heavy lab infrastructure.
+
+## Shared independently reproducible adapter spike (proposed only)
+
+Use the same authored synthetic board and controlled protocol in every admitted
+adapter: 64 named semantic squares, one roving Tab stop plus arrow exploration,
+separate replay Left/Right/Home/End, Escape restores prior focus, keyboard and
+mouse drag/promotion, exact Board96 history, real AT tree and listening tests
+(VoiceOver/UIA/AT-SPI), 100/200% focus viewport and original eligible SVG at
+24/32/64px. Measure warm move p50/p95, cold startup, RSS and package/dependency
+license and size deltas. Do not equate an interaction test with an actual
+physical AT pass. Review concrete existing native app accessibility evidence.
 
 ## Decision boundary
 

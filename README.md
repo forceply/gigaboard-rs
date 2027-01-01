@@ -23,7 +23,7 @@ clear provenance and independently reproducible evidence.
 `cargo fmt --all --check`, `cargo clippy --locked --all-targets --all-features -- -D warnings`,
 `cargo test --locked --all-features`, and
 `npm exec --yes --package=@fission-ai/openspec@2.5.0 -- openspec validate research-native-chessboard-architecture --strict`.
-Tests currently only verify the deliberately empty scaffold; the research
-proposal defines future prototype and behavioral qualification.
+The deliberately empty scaffold compiles and has zero behavioral tests; the
+research proposal defines future prototype and behavioral qualification.
 
 [MIT](LICENSE). No releases, package publication, or implied product readiness.
