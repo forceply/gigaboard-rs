@@ -1,0 +1,81 @@
+name: Experimental egui board qualification
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['prototypes/egui/**', 'src/**', 'assets/pieces/**', '.github/workflows/prototype-egui.yml']
+permissions:
+  contents: read
+jobs:
+  semantics:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025, windows-11-vs2026-arm]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: prototypes/egui
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.97.1 --profile minimal --component rustfmt --component clippy
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl1-mesa-dev libvulkan1 libudev-dev
+      - run: cargo +1.97.1 fmt --all --check
+      - run: cargo +1.97.1 clippy --locked --all-targets -- -D warnings
+      - run: cargo +1.97.1 test --locked --all-targets
+      - run: cargo +1.97.1 build --locked --release
+      - name: Locked GigaChess identity
+        run: cargo +1.97.1 tree --locked -i gigachess
+  linux-evidence:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+        working-directory: prototypes/egui
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.97.1 --profile minimal
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl1-mesa-dev libvulkan1 libudev-dev mesa-vulkan-drivers vulkan-tools xvfb xauth xdotool dbus-x11 at-spi2-core python3-gi gir1.2-atspi-2.0 imagemagick python3-pil
+      - name: Renderer and host
+        run: |
+          mkdir -p evidence
+          uname -a > evidence/host.txt
+          rustc +1.97.1 -Vv >> evidence/host.txt
+          vulkaninfo --summary > evidence/vulkan.txt 2>&1
+      - name: Headless semantic render and timing evidence
+        run: |
+          GIGABOARD_EVIDENCE="$PWD/evidence" cargo +1.97.1 test --locked --release --test evidence -- --ignored --test-threads=1 2>&1 | tee evidence/evidence-test.log
+      - name: Actual native executable startup smoke on virtual display
+        run: |
+          cargo +1.97.1 build --locked --release
+          /usr/bin/time -v timeout 30s xvfb-run -a target/release/gigaboard-egui-prototype --smoke 2>&1 | tee evidence/native-smoke.log
+          grep -Fx native_app_two_ui_passes=true evidence/native-smoke.log
+      - name: Native X11/AT-SPI interaction (not headless semantics)
+        env:
+          GDK_BACKEND: x11
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          NO_AT_BRIDGE: '0'
+          GB_TEST_DISPOSABLE_X11: '1'
+        run: |
+          set -e
+          mkdir -p evidence/native
+          git rev-parse HEAD > evidence/native/commit.txt
+          git hash-object Cargo.lock > evidence/native/lock-git-blob.txt
+          git hash-object src/main.rs > evidence/native/demo-git-blob.txt
+          git hash-object src/lib.rs > evidence/native/adapter-git-blob.txt
+          git hash-object ../../src/lib.rs > evidence/native/shared-model-git-blob.txt
+          git hash-object tests/native_x11.py > evidence/native/harness-git-blob.txt
+          sha256sum target/release/gigaboard-egui-prototype > evidence/native/executable-SHA256.txt
+          xvfb-run -a -s '-screen 0 1440x1080x24' dbus-run-session -- /usr/bin/python3 tests/native_x11.py target/release/gigaboard-egui-prototype evidence/native
+      - name: Save actual screenshot and raw timing evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: egui-linux-evidence
+          path: prototypes/egui/evidence/
+          if-no-files-found: error
