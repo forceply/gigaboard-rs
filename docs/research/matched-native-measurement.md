@@ -87,3 +87,81 @@ external observation, not GPU-only latency or physical presentation.
 Mac VoiceOver and Windows ARM JAWS actual informed physical testing
 remain separate acceptance, with owner-chosen availability and no live
 foreground/profile changes. No framework selection is made here.
+
+## Pilot 1 receipt and bounded persistent pilot 2
+
+Public pilot 53127931194, exact dca8fb63b4d4d7dfe7babb9d2f3e479cdac8e6e9,
+artifact 18397706313 SHA-256
+`ea16bbb741f05a8a109777660ab539efb22467055c429e53dd12f4357fcbb905`.
+Independently verified 96 valid actual actions, 72 measured (12 per action
+and toolkit), all 48 actual image proofs and RGB hashes, matched 512px
+board area, exact Board96 and stable geometry. However its xdotool
+subprocess dispatch alone was about 102 ms and ImageMagick capture
+calibration about 12.3/12.6 ms. Every action succeeded at the first
+capture; the 115–116 ms observed numbers cannot rank actual UI response.
+The first pilot is a method/correctness proof, not a speed comparison.
+Its observed GPUI RSS median 212702 KiB versus egui 157092 KiB is a
+specific process/host sample, not a general toolkit memory ranking.
+One-second idle sampling gave all zero tick deltas; not useful evidence
+of a real idle difference.
+
+Four actual egui nonzero-origin observations repeated the same pattern:
+correct SCREEN offset (120,90) at first X11 origin, **stale (120,90)**
+at moved origin (320,210). GPUI SCREEN always equaled WINDOW. These are
+separate native geometry defects, not board-local input defects.
+The existing X11-local pointer tests preserve input correctness while
+reporting the independent origin contract.
+
+Second pilot changes only the research instrumentation, not either
+qualified adapter or chess model. One persistent Python Xlib connection
+for XTest and XGetImage replaces the timed click and per-capture process
+spawn. Use Ubuntu Noble package `python3-xlib=0.33-2`, exact public
+.deb SHA-256
+`affdff5765d5ea3f1824a46bf83cb07666e8f0b94a90deea240c02a6083657c9`;
+version and checksum independently verified from the public package.
+This is external LGPL test tooling, not incorporated into any Rust
+library or distributed product. Public Ubuntu package metadata:
+https://packages.ubuntu.com/noble/python3-xlib . X11 protocol/API
+reference: https://xorg.freedesktop.org/releases/current/doc/libX11/libX11/libX11.html .
+The exact package exposes the connection setup pixel formats, byte order,
+depth/visual masks, XTEST input, flush/sync and XGetImage API; no external
+implementation code copied.
+
+The timed actual press and release use XTest with explicit 5 ms dwell.
+Record monotonic press/request, X server acknowledgement, release
+request/ack and every capture start/end, plus separate no-op XFlush/XSync
+round-trip and XGetImage/normalization CPU and wall time. XSync only
+acknowledges server request processing, not app redraw. Report total
+external observation and release-request/ack-relative intervals;
+never subtract the calibration or imply sub-frame visibility from
+these values. Stable captured RGB is verified byte-for-byte against the
+prior untimed ImageMagick reference on each session. Accept only
+explicit checked 24/32-depth, 32bpp little-endian TrueColor layout; reject
+other formats rather than guess. Same exact shared state, ROI thresholds,
+verified pointer window, source and geometry checks, peer order, per-action
+raw receipts/proof PNGs, resource samples and pilot count are retained.
+The driver CPU measurement is separate from the app process; it excludes
+X server CPU. Software Xvfb observations remain nonphysical.
+
+The separate toolkit-only egui witness uses an original example with
+one native Button and viewport/frame/click log; no chess model use.
+The exact earlier egui adapter executable is built and sealed before the
+sole reviewed example is temporarily overlaid into the disposable
+checkout, with source, binary, lock and dependency-base provenance.
+The example is subsequently removed and the checkout verified clean.
+Independently capture both actual nonzero X11 origins (120,90 and
+320,210), immediate/0.25/1/2 second AT-SPI SCREEN/WINDOW readings,
+then after actual pointer motion and after explicit native click plus
+confirmed subsequent repaint. Include actual app viewport outer/inner
+rectangles, observed frame/click serials, and actual X11 geometry in
+the receipt. This can distinguish delayed origin propagation from
+staleness still present after redraw; it is not an upstream patch or
+justification for inventing screen coordinates.
+
+One natural isolated public research workflow, after independent review:
+same exact qualified source/build provenance and one hosted Linux runner,
+separate fresh disposable Xvfb/D-Bus sessions for the witness and matched
+pilot. Still only 1 warmup/3 cycles/1s idle per block. No executable
+artifact, publication, full comparison campaign, framework decision,
+upstream contact, or real-device use. If the persistent input or RGB
+verification fails, retain the failing receipt and stop.
