@@ -1,0 +1,328 @@
+#!/usr/bin/env python3
+"""Actual isolated X11/AT-SPI exercise; no screen-reader listening claim."""
+import argparse
+import json
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+from PIL import Image
+
+import gi
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi, Gio, GLib
+
+CELL_NAME = re.compile(r"^([A-H][1-8]) (?:empty|(?:white|black) (?:pawn|knight|bishop|rook|queen|king))$")
+EXPECTED_SQUARES = {f"{letter}{rank}" for letter in "ABCDEFGH" for rank in range(1, 9)}
+
+def command(*args):
+    return subprocess.check_output([str(a) for a in args], text=True, timeout=12).strip()
+
+def probe_until(predicate, name, child=None, timeout=12):
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        if child is not None and child.poll() is not None:
+            raise AssertionError(f"prototype exited before {name}: {child.returncode}")
+        try:
+            last = predicate()
+            if last:
+                return last
+        except (GLib.Error, RuntimeError, AssertionError, json.JSONDecodeError) as exc:
+            # Native tree transitions are asynchronous; retain latest exact
+            # diagnostic and require the same invariant within bounded time.
+            last = str(exc)
+        time.sleep(.12)
+    raise AssertionError(f"failed {name}: last={last!r}")
+
+def tree(root, maximum=500):
+    result = []
+    queue = [root]
+    while queue:
+        if len(result) >= maximum:
+            raise AssertionError("unexpectedly large real accessibility tree")
+        node = queue.pop(0)
+        state = node.get_state_set()
+        result.append((node, node.get_role_name(), node.get_name(), state))
+        for index in range(node.get_child_count()):
+            child = node.get_child_at_index(index)
+            if child is not None:
+                queue.append(child)
+    return result
+
+def app_for(child):
+    desktop = Atspi.get_desktop(0)
+    for index in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(index)
+        if app and app.get_process_id() == child.pid:
+            return app
+    return None
+
+def grid(app, require_focusable=True):
+    matches = [node for node, role, name, _ in tree(app)
+               if name == "Chessboard" and role in ("table", "tree table")]
+    assert len(matches) == 1, f"expected one semantic chess grid, saw {len(matches)}"
+    nodes = tree(matches[0])
+    cells = {}
+    for node, role, name, state in nodes:
+        if role != "table cell":
+            continue
+        match = CELL_NAME.fullmatch(name or "")
+        assert match, f"bad cell name {name!r}"
+        square = match.group(1)
+        assert square not in cells, f"duplicate real semantic square {square}"
+        if require_focusable:
+            assert state.contains(Atspi.StateType.FOCUSABLE), f"unfocusable {square}"
+        else:
+            assert not state.contains(Atspi.StateType.FOCUSABLE), f"underlying modal square remains focusable: {square}"
+        cells[square] = (node, name, state)
+    assert set(cells) == EXPECTED_SQUARES, f"missing real grid cells: {EXPECTED_SQUARES - set(cells)}"
+    rows = [node for node, role, *_ in nodes if role == "table row"]
+    # Native AccessKit may expose table-row grouping by its table interface
+    # rather than explicit row nodes; actual 64 cells and stable names mandatory.
+    return cells, len(rows)
+
+def actual_focus(app):
+    cells, _ = grid(app)
+    return [name for _, name, state in cells.values() if state.contains(Atspi.StateType.FOCUSED)]
+
+def position(app, square, expected, require_focusable=True):
+    return grid(app,require_focusable)[0][square][1] == expected
+
+def center(node):
+    component = node.get_component_iface()
+    assert component is not None, "native component geometry missing"
+    rect = component.get_extents(Atspi.CoordType.SCREEN)
+    assert rect.width >= 12 and rect.height >= 12 and rect.x >= 0 and rect.y >= 0, f"nonvisible geometry {rect}"
+    return rect.x + rect.width // 2, rect.y + rect.height // 2
+
+def mouse_click(node):
+    x, y = center(node)
+    command("xdotool", "mousemove", x, y, "click", 1)
+
+def button(app, name):
+    matches = [node for node, role, label, state in tree(app)
+               if role == "push button" and label == name and state.contains(Atspi.StateType.ENABLED)]
+    assert len(matches) == 1, f"enabled native button {name!r}: {len(matches)}"
+    return matches[0]
+
+def key(*keys):
+    command("xdotool", "key", "--clearmodifiers", *keys)
+
+def screen(window, output):
+    command("import", "-window", window, output)
+    assert output.stat().st_size > 1000
+
+def focus_pixels(app, square, screenshot):
+    x,y,w,h=snapshot(app)["squares"][square]["bounds"]
+    with Image.open(screenshot) as image:
+        rgb=image.convert("RGB")
+        crop=rgb.crop((max(0,x),max(0,y),min(rgb.width,x+w),min(rgb.height,y+h)))
+        # Focus-ring target is the actual #143bff high-saturation blue.
+        return sum(1 for r,g,b in crop.getdata() if r <= 60 and 25 <= g <= 105 and b >= 220)
+
+def events(log):
+    result = []
+    for line in log.read_text(errors="strict").splitlines():
+        if line.startswith('{"'):
+            obj = json.loads(line)
+            if obj.get("type") == "native-ui-event":
+                result.append(obj)
+    return result
+
+def event_hash(log, name):
+    found = [e for e in events(log) if e["event"] == name]
+    return found[-1]["board96_sha256"] if found else None
+
+def snapshot(app):
+    cells, rows = grid(app)
+    result = {"rows_exposed": rows, "squares": {}}
+    for square, (node, name, state) in sorted(cells.items()):
+        component = node.get_component_iface()
+        bounds = component.get_extents(Atspi.CoordType.WINDOW)
+        result["squares"][square] = {
+            "name": name,
+            "focused": state.contains(Atspi.StateType.FOCUSED),
+            "selected": state.contains(Atspi.StateType.SELECTED),
+            "bounds": [bounds.x, bounds.y, bounds.width, bounds.height],
+        }
+    return result
+
+def verify_grid_geometry(app, window, report, key_name):
+    snap = snapshot(app)
+    g = dict(line.split("=", 1) for line in command("xdotool", "getwindowgeometry", "--shell", window).splitlines() if "=" in line)
+    width, height = int(g["WIDTH"]), int(g["HEIGHT"])
+    positions = set()
+    for data in snap["squares"].values():
+        x, y, w, h = data["bounds"]
+        assert w >= 16 and h >= 16 and abs(w-h) <= 2
+        assert x >= -2 and y >= -2 and x+w <= width+2 and y+h <= height+2, (data, width, height)
+        positions.add((x,y))
+    assert len(positions) == 64, "real grid overlapped squares"
+    report[key_name] = snap
+
+def start(binary, output, name, fen=None):
+    log = output / f"{name}.log"
+    args = [str(binary), "--audit"]
+    if fen:
+        args += ["--fen", fen]
+    with log.open("w") as file:
+        child = subprocess.Popen(args, stdout=file, stderr=subprocess.STDOUT)
+    try:
+        app = probe_until(lambda: app_for(child), "native AT-SPI PID", child, timeout=25)
+        window = probe_until(lambda: subprocess.run(["xdotool","search","--onlyvisible","--pid",str(child.pid)],
+                           capture_output=True,text=True).stdout.split(), "real X11 window", child)[0]
+        command("xdotool","windowfocus","--sync",window)
+        probe_until(lambda: len(grid(app)[0]) == 64, "64 real semantic squares", child)
+        return child, app, window, log
+    except BaseException:
+        stop(child)
+        raise
+
+def stop(child):
+    if child.poll() is None:
+        child.terminate()
+        try:
+            child.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait(timeout=3)
+
+def standard(binary, output, report):
+    child, app, window, log = start(binary, output, "standard")
+    try:
+        checks = report["checks"]
+        verify_grid_geometry(app, window, report, "standard_grid")
+        assert position(app, "E2", "E2 white pawn") and position(app, "E4", "E4 empty")
+        screen(window, output/"standard.png")
+        before = probe_until(lambda:event_hash(log, "initial"), "initial board hash", child)
+        # Pointer selection must have a selected mark but no permanent
+        # keyboard-navigation ring; source is unchanged.
+        mouse_click(grid(app)[0]["E2"][0])
+        probe_until(lambda: any(e["selected"]==12 for e in events(log)),"pointer selection",child)
+        screen(window,output/"pointer-selection.png")
+        pointer_blue=focus_pixels(app,"E2",output/"pointer-selection.png")
+        assert pointer_blue < 15, f"pointer-only focus ring pixels {pointer_blue}"
+        mouse_click(grid(app)[0]["E2"][0])
+        probe_until(lambda:events(log) and events(log)[-1]["selected"] is None,"clear pointer selection",child)
+        # Real AT-SPI activation is separately verified, not just a mouse.
+        cell = grid(app)[0]["E2"][0]
+        iface = cell.get_action_iface()
+        assert iface is not None and iface.get_n_actions() > 0, "no real grid cell AT action"
+        available = [iface.get_action_name(i).lower() for i in range(iface.get_n_actions())]
+        index = next(i for i,n in enumerate(available) if n in ("click","activate","press"))
+        assert iface.do_action(index)
+        probe_until(lambda:any(e["selected"]==12 for e in events(log)), "AT selection", child)
+        probe_until(lambda:actual_focus(app)==["E2 white pawn"], "AT focus", child)
+        checks["native_atspi_activation"] = available
+        # Native keyboard input, not calling the pure model from the test.
+        key("Up","Up")
+        probe_until(lambda:actual_focus(app)==["E4 empty"], "keyboard roving focus E4", child)
+        screen(window,output/"keyboard-focus.png")
+        keyboard_blue=focus_pixels(app,"E4",output/"keyboard-focus.png")
+        assert keyboard_blue >= 50, f"keyboard focus not visibly rendered: {keyboard_blue}"
+        checks["focus_indicator_pixels"]={"pointer_blue":pointer_blue,"keyboard_blue":keyboard_blue}
+        key("Return")
+        probe_until(lambda:position(app,"E4","E4 white pawn") and position(app,"E2","E2 empty"),"checked e2e4",child)
+        e4 = probe_until(lambda: (h if (h := event_hash(log,"select")) and h != before else None), "move event hash", child)
+        assert e4 != before
+        checks["keyboard_move_sha256"] = e4
+        key("Tab")
+        probe_until(lambda:not actual_focus(app), "single roving Tab exit",child)
+        key("shift+Tab")
+        probe_until(lambda:actual_focus(app)==["E4 white pawn"], "Tab re-enters current square",child)
+        checks["one_tab_stop_and_reentry"] = True
+        # Real OS drag from e7 to e5. Must observe an actual drop event.
+        cells,_ = grid(app)
+        sx,sy = center(cells["E7"][0]); tx,ty = center(cells["E5"][0])
+        command("xdotool","mousemove",sx,sy,"mousedown",1,"sleep","0.15",
+                "mousemove",sx,sy+12,"sleep","0.15","mousemove",tx,ty,"sleep","0.15","mouseup",1)
+        probe_until(lambda:position(app,"E5","E5 black pawn") and position(app,"E7","E7 empty"),"real e7e5 drag",child)
+        drag = probe_until(lambda:event_hash(log,"drag-drop"),"real drop event",child)
+        assert drag not in (before,e4)
+        checks["drag_move_sha256"] = drag
+        screen(window, output/"moves.png")
+        mouse_click(button(app,"Undo"))
+        probe_until(lambda:event_hash(log,"undo")==e4,"exact undo parity",child)
+        mouse_click(button(app,"Undo"))
+        probe_until(lambda:event_hash(log,"undo")==before,"exact starting board restored",child)
+        mouse_click(button(app,"Redo"))
+        probe_until(lambda:event_hash(log,"redo")==e4,"exact redo parity",child)
+        checks["undo_redo"] = True
+        initial_bounds = snapshot(app)["squares"]["A1"]["bounds"]
+        mouse_click(button(app,"Flip board"))
+        probe_until(lambda:snapshot(app)["squares"]["A1"]["bounds"]!=initial_bounds,"actual flip geometry",child)
+        assert position(app,"E4","E4 white pawn")
+        screen(window, output/"flipped.png")
+        mouse_click(button(app,"High contrast"))
+        probe_until(lambda:button(app,"Standard contrast"),"contrast control",child)
+        screen(window, output/"high-contrast.png")
+        mouse_click(button(app,"200% text"))
+        probe_until(lambda:button(app,"100% text"),"text scale control",child)
+        command("xdotool","windowsize","--sync",window,760,850)
+        time.sleep(.25)
+        verify_grid_geometry(app,window,report,"scale_200_grid")
+        screen(window,output/"scale-200.png")
+        checks["flip_contrast_and_200_geometry"] = True
+        report["standard_final_tree"] = snapshot(app)
+    finally:
+        stop(child)
+
+def promotion(binary, output, report):
+    child, app, window, log = start(binary,output,"promotion","7k/P7/8/8/8/8/8/7K w - - 0 1")
+    try:
+        before = probe_until(lambda:event_hash(log,"initial"),"promotion start",child)
+        def request():
+            mouse_click(grid(app)[0]["A7"][0])
+            mouse_click(grid(app)[0]["A8"][0])
+            probe_until(lambda:button(app,"Queen"),"real promotion dialog",child)
+            assert event_hash(log,"select")==before
+            assert position(app,"A7","A7 white pawn",False) and position(app,"A8","A8 empty",False)
+        request()
+        screen(window,output/"promotion.png")
+        for _ in range(6):
+            key("Tab")
+            probe_until(lambda: any(name in ("Queen","Rook","Bishop","Knight","Cancel") and state.contains(Atspi.StateType.FOCUSED)
+                        for _,role,name,state in tree(app) if role=="push button"), "native focus trap",child)
+        key("Escape")
+        probe_until(lambda:actual_focus(app)==["A7 white pawn"],"promotion cancellation returns focus",child)
+        assert event_hash(log,"promotion")==before
+        request()
+        key("q")
+        probe_until(lambda:position(app,"A8","A8 white queen") and position(app,"A7","A7 empty"),"explicit keyboard Queen",child)
+        changed = probe_until(lambda:(h if (h := event_hash(log,"promotion")) and h != before else None),"promotion result hash",child)
+        assert changed != before
+        report["checks"]["explicit_promotion_and_escape"] = changed
+        screen(window,output/"promoted.png")
+    finally:
+        stop(child)
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary",type=Path); parser.add_argument("output",type=Path)
+    args=parser.parse_args()
+    if os.environ.get("GB_TEST_DISPOSABLE_X11") != "1" or not os.environ.get("DISPLAY") or not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        raise SystemExit("Run only in a disposable Xvfb/private D-Bus session")
+    output=args.output.resolve(); output.mkdir(parents=True,exist_ok=True)
+    result={"status":"failed","scope":"Actual X11 and AT-SPI in isolated test session; no screen-reader speech", "checks":{}}
+    try:
+        # Enable AT on this explicitly private session bus only.
+        bus=Gio.bus_get_sync(Gio.BusType.SESSION,None)
+        for property_name in ("IsEnabled","ScreenReaderEnabled"):
+            bus.call_sync("org.a11y.Bus","/org/a11y/bus","org.freedesktop.DBus.Properties","Set",
+                          GLib.Variant("(ssv)",("org.a11y.Status",property_name,GLib.Variant("b",True))),
+                          None,Gio.DBusCallFlags.NONE,5000,None)
+        Atspi.init()
+        standard(args.binary.resolve(),output,result)
+        promotion(args.binary.resolve(),output,result)
+        result["status"]="passed"
+    except BaseException as error:
+        result["failure"]=str(error)
+        raise
+    finally:
+        (output/"native-x11-report.json").write_text(json.dumps(result,indent=2)+"\n")
+    assert result["status"]=="passed"
+
+if __name__=="__main__":
+    main()
