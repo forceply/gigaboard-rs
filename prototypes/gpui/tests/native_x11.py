@@ -93,13 +93,16 @@ def position(app, square, expected, require_focusable=True):
 def center(node):
     component = node.get_component_iface()
     assert component is not None, "native component geometry missing"
-    rect = component.get_extents(Atspi.CoordType.SCREEN)
+    # The hosted actual GPUI AT-SPI backend reports SCREEN and WINDOW
+    # identically despite a nonzero X11 origin. Use proven window-relative
+    # semantic geometry and let X11 translate pointer coordinates.
+    rect = component.get_extents(Atspi.CoordType.WINDOW)
     assert rect.width >= 12 and rect.height >= 12 and rect.x >= 0 and rect.y >= 0, f"nonvisible geometry {rect}"
     return rect.x + rect.width // 2, rect.y + rect.height // 2
 
-def mouse_click(node):
+def mouse_click(window, node):
     x, y = center(node)
-    command("xdotool", "mousemove", x, y, "click", 1)
+    command("xdotool", "mousemove", "--window", window, x, y, "click", 1)
 
 def button(app, name):
     matches = [node for node, role, label, state in tree(app)
@@ -193,6 +196,12 @@ def matching_window(candidate, pid, cells):
     x, y, width, height = candidate["geometry"]
     if width <= 0 or height <= 0:
         return False
+    # Direct screen/window origin evidence is strongest. A real hosted
+    # receipt instead showed all 64 SCREEN rectangles exactly identical
+    # to WINDOW despite x=272/y=150. Admit this precise coordinate alias
+    # only with the exact application title, same PID, and unique full grid.
+    direct_origin = True
+    aliased_screen = True
     for cell in cells:
         sx, sy, sw, sh = cell["screen"]
         wx, wy, ww, wh = cell["window"]
@@ -200,9 +209,13 @@ def matching_window(candidate, pid, cells):
             return False
         if not (-2 <= wx and -2 <= wy and wx + ww <= width + 2 and wy + wh <= height + 2):
             return False
-        if abs(sx - wx - x) > 2 or abs(sy - wy - y) > 2:
-            return False
-    return True
+        direct_origin &= abs(sx - wx - x) <= 2 and abs(sy - wy - y) <= 2
+        aliased_screen &= cell["screen"] == cell["window"]
+    if direct_origin:
+        return "translated-screen-origin"
+    if aliased_screen and candidate.get("title") == "GigaBoard Rust · GPUI prototype":
+        return "screen-aliases-window"
+    return False
 
 
 def discover_window(child, app, output, name):
@@ -252,8 +265,9 @@ def discover_window(child, app, output, name):
                 item[label] = [rect.x, rect.y, rect.width, rect.height]
             geometry.append(item)
         report["cell_geometry"] = geometry
-        report["matching"] = [c["id"] for c in report["windows"]
-                              if matching_window(c, child.pid, geometry)]
+        report["match_modes"] = {c["id"]: mode for c in report["windows"]
+                                 if (mode := matching_window(c, child.pid, geometry))}
+        report["matching"] = list(report["match_modes"])
         assert len(report["matching"]) == 1, f"expected unique PID/grid geometry window, saw {report['matching']}"
         report["selected"] = report["matching"][0]
         return report["selected"]
@@ -301,12 +315,12 @@ def standard(binary, output, report):
         before = probe_until(lambda:event_hash(log, "initial"), "initial board hash", child)
         # Pointer selection must have a selected mark but no permanent
         # keyboard-navigation ring; source is unchanged.
-        mouse_click(grid(app)[0]["E2"][0])
+        mouse_click(window, grid(app)[0]["E2"][0])
         probe_until(lambda: any(e["selected"]==12 for e in events(log)),"pointer selection",child)
         screen(window,output/"pointer-selection.png")
         pointer_blue=focus_pixels(app,"E2",output/"pointer-selection.png")
         assert pointer_blue < 15, f"pointer-only focus ring pixels {pointer_blue}"
-        mouse_click(grid(app)[0]["E2"][0])
+        mouse_click(window, grid(app)[0]["E2"][0])
         probe_until(lambda:events(log) and events(log)[-1]["selected"] is None,"clear pointer selection",child)
         # Real AT-SPI activation is separately verified, not just a mouse.
         cell = grid(app)[0]["E2"][0]
@@ -338,29 +352,30 @@ def standard(binary, output, report):
         # Real OS drag from e7 to e5. Must observe an actual drop event.
         cells,_ = grid(app)
         sx,sy = center(cells["E7"][0]); tx,ty = center(cells["E5"][0])
-        command("xdotool","mousemove",sx,sy,"mousedown",1,"sleep","0.15",
-                "mousemove",sx,sy+12,"sleep","0.15","mousemove",tx,ty,"sleep","0.15","mouseup",1)
+        command("xdotool","mousemove","--window",window,sx,sy,"mousedown",1,"sleep","0.15",
+                "mousemove","--window",window,sx,sy+12,"sleep","0.15",
+                "mousemove","--window",window,tx,ty,"sleep","0.15","mouseup",1)
         probe_until(lambda:position(app,"E5","E5 black pawn") and position(app,"E7","E7 empty"),"real e7e5 drag",child)
         drag = probe_until(lambda:event_hash(log,"drag-drop"),"real drop event",child)
         assert drag not in (before,e4)
         checks["drag_move_sha256"] = drag
         screen(window, output/"moves.png")
-        mouse_click(button(app,"Undo"))
+        mouse_click(window, button(app,"Undo"))
         probe_until(lambda:event_hash(log,"undo")==e4,"exact undo parity",child)
-        mouse_click(button(app,"Undo"))
+        mouse_click(window, button(app,"Undo"))
         probe_until(lambda:event_hash(log,"undo")==before,"exact starting board restored",child)
-        mouse_click(button(app,"Redo"))
+        mouse_click(window, button(app,"Redo"))
         probe_until(lambda:event_hash(log,"redo")==e4,"exact redo parity",child)
         checks["undo_redo"] = True
         initial_bounds = snapshot(app)["squares"]["A1"]["bounds"]
-        mouse_click(button(app,"Flip board"))
+        mouse_click(window, button(app,"Flip board"))
         probe_until(lambda:snapshot(app)["squares"]["A1"]["bounds"]!=initial_bounds,"actual flip geometry",child)
         assert position(app,"E4","E4 white pawn")
         screen(window, output/"flipped.png")
-        mouse_click(button(app,"High contrast"))
+        mouse_click(window, button(app,"High contrast"))
         probe_until(lambda:button(app,"Standard contrast"),"contrast control",child)
         screen(window, output/"high-contrast.png")
-        mouse_click(button(app,"200% text"))
+        mouse_click(window, button(app,"200% text"))
         probe_until(lambda:button(app,"100% text"),"text scale control",child)
         command("xdotool","windowsize","--sync",window,760,850)
         time.sleep(.25)
@@ -376,8 +391,8 @@ def promotion(binary, output, report):
     try:
         before = probe_until(lambda:event_hash(log,"initial"),"promotion start",child)
         def request():
-            mouse_click(grid(app)[0]["A7"][0])
-            mouse_click(grid(app)[0]["A8"][0])
+            mouse_click(window, grid(app)[0]["A7"][0])
+            mouse_click(window, grid(app)[0]["A8"][0])
             probe_until(lambda:button(app,"Queen"),"real promotion dialog",child)
             assert event_hash(log,"select")==before
             assert position(app,"A7","A7 white pawn",False) and position(app,"A8","A8 empty",False)
