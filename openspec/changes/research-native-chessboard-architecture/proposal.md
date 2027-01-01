@@ -18,5 +18,4 @@ reimplementing chess semantics or coupling to one app or UI framework.
 ## Impact
 
 - Affected capability: native-chessboard-research.
-- Research-only: no production widget code, selected toolkit, new runtime
-  dependencies, private app access, publication or catalog/marketing listing.
+- Experimental research only: the owner authorized comparable isolated GPUI and egui prototype lanes, a shared GigaChess registry-only neutral model and first-party admitted artwork, with Xilem/Masonry a potential later challenger. No production widget selection, private app integration, publication or catalog/marketing listing.

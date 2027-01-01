@@ -2,7 +2,7 @@
 
 An experimental, independent ForcePly research project exploring a reusable
 native Rust chessboard library. It is **not a released library** and currently
-contains no chessboard implementation or selected UI toolkit.
+contains an experimental framework-neutral model and comparative prototype research, with no selected production UI toolkit.
 
 The reference for interaction, visual quality and accessibility is
 [GigaBoard](https://github.com/forceply/gigaboard). The proposed rules/state
@@ -23,7 +23,8 @@ clear provenance and independently reproducible evidence.
 `cargo fmt --all --check`, `cargo clippy --locked --all-targets --all-features -- -D warnings`,
 `cargo test --locked --all-features`, and
 `npm exec --yes --package=@fission-ai/openspec@2.5.0 -- openspec validate research-native-chessboard-architecture --strict`.
-The deliberately empty scaffold compiles and has zero behavioral tests; the
-research proposal defines future prototype and behavioral qualification.
+The shared model tests synthetic chess/interaction contracts. Candidate toolkit
+adapters have separate experimental qualification; no actual physical AT or
+comparative performance claim is made until separately measured.
 
 [MIT](LICENSE). No releases, package publication, or implied product readiness.

@@ -82,5 +82,15 @@ physical AT pass. Review concrete existing native app accessibility evidence.
 
 Deliver ranked but framework-neutral evidence, tradeoffs and falsifiable
 go/no-go criteria. Identify whether a reusable core with adapters makes
-sense, practical candidates and prototype plan; no implementation, framework
-selection or app integration until independently reviewed and approved.
+sense, practical candidates and prototype evidence; owner explicitly authorized bounded comparative test prototypes on 2027-01-01. No production framework selection or app integration until independently reviewed and separately approved.
+
+## Authorized experimental implementation
+
+Shared neutral model uses exact registry GigaChess 0.6.1: typed square/Move2,
+checked legality, Board96, reversible history, explicit promotion, orientation,
+focus and labels. Adapter-only toolkit dependencies stay isolated; compare
+GPUI/egui actual entry points and standard synthetic fixture traces, same
+first-party original SVGs with original MIT license/notice. Native hosted CI
+Linux/Windows/macOS; real Mac VoiceOver and Windows 11 ARM Parallels JAWS only
+with suitable available device and no user foreground interference. Report
+actual platform/AT limits; no publication or production adoption.
