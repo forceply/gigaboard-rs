@@ -698,7 +698,20 @@ fn contrast_svg(original: &[u8]) -> Vec<u8> {
     // outline immediately beneath each original self-closing edge element,
     // retaining its dark defining stroke and all original interior details.
     let text = std::str::from_utf8(original).expect("original SVG UTF-8");
-    let styled = text.replacen("<style>\n", &format!("<style>\n{HALO_STYLE}"), 1);
+    // The original checkout may use CRLF on Windows. Insert after the
+    // existing line terminator without rewriting any original byte.
+    let style_end = text.find("<style>").expect("embedded SVG style") + "<style>".len();
+    let tail = &text[style_end..];
+    let insertion = style_end
+        + if tail.starts_with("\r\n") {
+            2
+        } else if tail.starts_with('\n') {
+            1
+        } else {
+            0
+        };
+    let (before, after) = text.split_at(insertion);
+    let styled = format!("{before}{HALO_STYLE}{after}");
     let mut out = String::with_capacity(styled.len() + 1024);
     for segment in styled.split_inclusive("/>") {
         if segment.ends_with("class=\"edge\"/>") {
@@ -768,25 +781,29 @@ mod presentation_tests {
             "wK", "wQ", "wR", "wB", "wN", "wP", "bK", "bQ", "bR", "bB", "bN", "bP",
         ] {
             let original = std::fs::read(format!("../../assets/pieces/{name}.svg")).unwrap();
-            let text = std::str::from_utf8(&original).unwrap();
-            let changed = contrast_svg(&original);
-            let changed = std::str::from_utf8(&changed).unwrap();
-            let original_edges = text.matches("class=\"edge\"/>").count();
-            assert!(original_edges > 0, "{name}");
-            assert_eq!(changed.matches(HALO_STYLE).count(), 1);
-            assert_eq!(changed.matches("class=\"edge\"/>").count(), original_edges);
-            assert_eq!(changed.matches("class=\"halo\"/>").count(), original_edges);
-            // Remove only new halo elements and the inserted style, then
-            // verify byte-identical original (including dark outlines).
-            let mut recovered = String::new();
-            for segment in changed.split_inclusive("/>") {
-                if segment.ends_with("class=\"halo\"/>") {
-                    recovered.push_str(&segment[..segment.rfind('<').unwrap()]);
-                } else {
-                    recovered.push_str(segment);
+            let original_text = std::str::from_utf8(&original).unwrap();
+            let lf = original_text.replace("\r\n", "\n");
+            let crlf = lf.replace('\n', "\r\n");
+            for text in [original_text, lf.as_str(), crlf.as_str()] {
+                let changed = contrast_svg(text.as_bytes());
+                let changed = std::str::from_utf8(&changed).unwrap();
+                let original_edges = text.matches("class=\"edge\"/>").count();
+                assert!(original_edges > 0, "{name}");
+                assert_eq!(changed.matches(HALO_STYLE).count(), 1, "{name}");
+                assert_eq!(changed.matches("class=\"edge\"/>").count(), original_edges);
+                assert_eq!(changed.matches("class=\"halo\"/>").count(), original_edges);
+                // Remove only new halo elements and inserted style, then
+                // recover the exact input bytes (including LF or CRLF).
+                let mut recovered = String::new();
+                for segment in changed.split_inclusive("/>") {
+                    if segment.ends_with("class=\"halo\"/>") {
+                        recovered.push_str(&segment[..segment.rfind('<').unwrap()]);
+                    } else {
+                        recovered.push_str(segment);
+                    }
                 }
+                assert_eq!(recovered.replacen(HALO_STYLE, "", 1), text, "{name}");
             }
-            assert_eq!(recovered.replacen(HALO_STYLE, "", 1), text, "{name}");
         }
     }
     #[test]
