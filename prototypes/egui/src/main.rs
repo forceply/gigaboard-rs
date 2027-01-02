@@ -105,12 +105,12 @@ fn toolbar_button(ui: &mut egui::Ui, label: &str, icon: ToolIcon, selected: Opti
             line(p(5.0, 9.0), p(10.0, 4.0));
         }
         ToolIcon::Undo | ToolIcon::Redo => {
-            let sign = if matches!(icon, ToolIcon::Undo) {
+            let sign: f32 = if matches!(icon, ToolIcon::Undo) {
                 1.0
             } else {
                 -1.0
             };
-            let q = |x, y| p(x * sign, y);
+            let q = |x: f32, y: f32| p(x * sign, y);
             line(q(-10.0, -3.0), q(-4.0, -9.0));
             line(q(-10.0, -3.0), q(-4.0, 3.0));
             line(q(-10.0, -3.0), q(4.0, -3.0));
