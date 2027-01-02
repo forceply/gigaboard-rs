@@ -56,7 +56,9 @@ jobs:
           uname -a > evidence/host.txt
           lscpu >> evidence/host.txt
       - name: Exact lock transition regression controls
-        run: PYTHONDONTWRITEBYTECODE=1 python3 tools/origin-qualification/test_validate_overlay.py
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 tools/origin-qualification/test_validate_overlay.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tools/origin-qualification/test_summarize_matrix.py
       - name: Sequential baseline and isolated research overlays
         id: build
         shell: bash
@@ -69,25 +71,22 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$ORIGIN_SCRATCH" == "$RUNNER_TEMP/gigaboard-origin."* ]]
+          server=100
           for kind in egui-observed gpui-base gpui-patched; do
             for mode in bare managed; do
               for scale in 1 2; do
-                timeout 70s xvfb-run -a -s '-screen 0 1920x1200x24' dbus-run-session -- \
-                  bash tools/origin-qualification/run_matrix.sh "$ORIGIN_SCRATCH/$kind" "${kind%%-*}" "$mode" "$scale" "$GITHUB_WORKSPACE/evidence/$kind-$mode-$scale"
+                prefix="$GITHUB_WORKSPACE/evidence/$kind-$mode-$scale"
+                rc=0
+                # Different starting display numbers avoid immediately reusing
+                # a prior disposable session while its X server shuts down.
+                timeout 70s xvfb-run -a -n "$server" -s '-screen 0 1920x1200x24' dbus-run-session -- \
+                  bash tools/origin-qualification/run_matrix.sh "$ORIGIN_SCRATCH/$kind" "${kind%%-*}" "$mode" "$scale" "$prefix" || rc=$?
+                printf '%s\n' "$rc" > "$prefix-exit.txt"
+                server=$((server + 10))
               done
             done
           done
-          python3 - <<'PY'
-          import json,pathlib
-          for name in ('egui-observed','gpui-base','gpui-patched'):
-              for mode in ('bare','managed'):
-                  for scale in (1,2):
-                      p=json.loads(pathlib.Path(f'evidence/{name}-{mode}-{scale}.json').read_text())
-                      assert p['status']=='observed' and len(p['actions'])==5
-                      print(name,mode,scale,'origin contract',p['screen_origin_contract'])
-                      if name=='gpui-patched':
-                          assert p['screen_origin_contract'], f"patched origin contract failed: {mode} {scale}"
-          PY
+          python3 tools/origin-qualification/summarize_matrix.py evidence
       - name: Patched GPUI actual original board interaction gate
         if: always() && steps.build.outcome == 'success'
         env:

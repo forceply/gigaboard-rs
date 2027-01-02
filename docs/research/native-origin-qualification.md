@@ -48,3 +48,28 @@ and negative regression controls passed, including wrong target version,
 checksum, transitive edge, non-overlay source, feature and target edge
 changes. These are lock-only observations; actual native build and
 managed/bare accessibility observations remain unqualified.
+
+## Hosted native run 53246767999
+
+Both exact graph gates, builds and the original patched GPUI chessboard
+interaction test passed (17 actual checks, including 64 accessible squares,
+keyboard, drag, promotion, 200% and narrow geometry). The origin matrix
+stopped during the first managed session, before toolkit startup: Openbox
+reported that it failed to open the display from DISPLAY. GPUI origin
+observations and managed desktop verdicts therefore remain unavailable.
+Both completed bare egui sessions (scale 1 and 2) recorded 28/35 correct
+samples each: the second pure move changed the actual client origin from
+100,80 to 310,220, but all seven AT-SPI samples stayed at 100,80, including
+after the actual pointer/click and repaint. The observed native AccessKit
+event log had no move or resize event for that action. The combined
+move/resize corrected the origin. This confirms bare-X11 origin staleness;
+it does not establish an egui defect on a managed desktop.
+
+The next bounded harness correction waits for authenticated X connectivity
+before starting Openbox and independently retains all 12 lane exit codes,
+preflight logs and reports, rather than losing subsequent observations when
+one lane fails. Distinct disposable display-number starting points avoid
+immediate reuse. The aggregate remains fail-closed for every missing,
+failed or incomplete observation and every failed patched-GPUI contract.
+The witness's actual WM identity, reparenting, physical coordinate and
+interaction assertions are unchanged. No X authentication is disabled.
