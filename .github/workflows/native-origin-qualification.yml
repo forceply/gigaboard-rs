@@ -55,6 +55,8 @@ jobs:
           git rev-parse HEAD^{tree} > evidence/harness-tree.txt
           uname -a > evidence/host.txt
           lscpu >> evidence/host.txt
+      - name: Exact lock transition regression controls
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tools/origin-qualification/test_validate_overlay.py
       - name: Sequential baseline and isolated research overlays
         id: build
         shell: bash

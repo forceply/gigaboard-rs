@@ -14,3 +14,37 @@ Single research-only Ubuntu24.04 x64 CI run. Original adapter SHAs and lock IDs 
 Each witness: bare Xvfb versus real reparenting Openbox, actual scale 1 and 2. Initial, move, resize, move, combined move/resize via one native ConfigureWindow call or legitimate EWMH request to the WM (never inject a fake ConfigureNotify). Capture actual XTranslateCoordinates client origin/size, actual reparent/WM identity, raw configure events, AccessKit-admitted Moved/Resized logs for egui, actual frame and click counts, local/screen extents and delay/repaint. Baseline failures are observations; all patched GPUI coordinates must pass. The original actual GPUI board native interaction regression still runs on the patched binary (unchanged test, pointer/drag/promotion/undo and Board96 semantics). No speed comparison or toolkit selection.
 
 Separate native owner-coordinated VoiceOver/AX and Windows ARM JAWS/UIA tests required, as are actual visual low-vision/zoom and physical/focus checks; compiled targets and Xvfb AT-SPI are not screen-reader speech or physical desktop proof.
+
+## Lock-only repair after the first hosted attempt
+
+Run 53139606170 (18e1fd131e24df402ec684eef70f5b2650c62332) failed before
+origin observations. The old validator correctly stopped the unexpected lock
+graph delta, but saved the overlay lock only after validation.
+
+An independent exact Cargo/rustc 1.100.1 reproduction of the old offline
+update with checksum-pinned registry archive and the same GPUI source lock
+(181974767655c8f9be258342fe3ba6b9be113bed) reproduced six unrelated edge
+changes despite the unchanged package inventory (810 entries): five
+windows-sys 0.61.2 to 0.52.0 edges (errno 0.3.15, quinn-udp 0.5.16, rustix
+1.1.6, tempfile 3.27.0, winapi-util 0.1.11), and serde-saphyr 1.3.0's base64
+0.23.1 to 0.22.1 edge. This is genuine graph drift, not equivalent identity
+formatting. The strict validator still rejects that after-lock (SHA256
+3f6bcc4d2e993b44bf2a15feefb8eff59350638fbc8eac828e003078f2211ba4).
+
+The replacement method removes only the exact verified registry source and
+archive checksum of the single overlay identity; it preserves every other
+lock record. Cargo 1.100.1 must independently accept the result using
+`metadata --offline --locked --filter-platform x86_64-unknown-linux-gnu`
+and the lock must remain byte-for-byte unchanged. The actual native-target
+resolved package IDs, feature sets and dependency-kind records must also
+match, normalizing solely the exact overlay identity and ordering of
+set-like Cargo metadata lists. Both isolated experiments passed locked
+offline fetch and metadata checks: GPUI 810 lock records, 573 resolved
+nodes and 1,721 dependency records; egui 432 lock records, 312 resolved
+nodes and 857 dependency records. The candidate saves raw locks and
+structured lock delta evidence before Cargo admission, then saves the
+post-admission lock comparison and resolved graph digest. Fourteen positive
+and negative regression controls passed, including wrong target version,
+checksum, transitive edge, non-overlay source, feature and target edge
+changes. These are lock-only observations; actual native build and
+managed/bare accessibility observations remain unqualified.
