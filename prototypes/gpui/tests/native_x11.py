@@ -390,6 +390,23 @@ def standard(binary, output, report):
         e4 = probe_until(lambda: (h if (h := event_hash(log,"select")) and h != before else None), "move event hash", child)
         assert e4 != before
         checks["keyboard_move_sha256"] = e4
+        # Space must use the same single activation owner. Exercise selecting
+        # and deselecting the black pawn without changing the actual board.
+        key("Up", "Up", "Up")
+        probe_until(lambda:actual_focus(app)==["E7 black pawn"], "native focus E7", child)
+        for expected in (52, None):
+            before_space = len(events(log))
+            key("space")
+            probe_until(lambda:len(events(log))>before_space and events(log)[-1]["selected"]==expected,
+                        "single Space selection toggle", child)
+            time.sleep(.25)
+            selected_events = [event for event in events(log)[before_space:] if event["event"]=="select"]
+            assert len(selected_events)==1 and selected_events[0]["selected"]==expected
+            assert events(log)[-1]["board96_sha256"]==e4
+            assert actual_focus(app)==["E7 black pawn"]
+        key("Down", "Down", "Down")
+        probe_until(lambda:actual_focus(app)==["E4 white pawn"], "restore E4 roving focus", child)
+        checks["single_space_activation"] = True
         key("Tab")
         probe_until(lambda:not actual_focus(app), "single roving Tab exit",child)
         key("shift+Tab")
