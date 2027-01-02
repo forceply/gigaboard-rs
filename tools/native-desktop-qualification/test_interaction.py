@@ -69,6 +69,50 @@ class InteractionGuards(unittest.TestCase):
         transition={"before":dict(actual,ownedKeyboardFocus=False),"after":actual}
         self.assertEqual(windows_focus_receipt(transition,"activate"),transition)
 
+    def test_background_requires_independent_global_loss_and_zero_subtree_focus(self):
+        from run_interaction import background_has_no_focus
+        a,_=fixture()
+        for cell in a["cells"]:
+            cell["focused"]=False
+        a["controls"]=[{"name":name,"focused":False} for name in ("Reset","Undo","Redo","Flip board","High contrast","200% text")]
+        a["root_keyboard_focus"]=False
+        a["global_uia_focus"]={"available":True,"present":True,"owned":False}
+        self.assertTrue(background_has_no_focus(a))
+        for flag in ("available","present"):
+            a["global_uia_focus"][flag]=False
+            self.assertFalse(background_has_no_focus(a))
+            a["global_uia_focus"][flag]=True
+        a["global_uia_focus"]["owned"]=True
+        self.assertFalse(background_has_no_focus(a))
+        a["global_uia_focus"]["owned"]=False
+        a["controls"][0]["focused"]=True
+        self.assertFalse(background_has_no_focus(a))
+        a["controls"][0]["focused"]=False
+        a["cells"][0]["focused"]=True
+        self.assertFalse(background_has_no_focus(a))
+        a["cells"][0]["focused"]=False
+        a["root_keyboard_focus"]=True
+        self.assertFalse(background_has_no_focus(a))
+
+    def test_owned_focus_requires_independent_matching_uia_descendant(self):
+        from run_interaction import owns_board_focus
+        a,_=fixture()
+        for cell in a["cells"]:
+            cell["focused"]=False
+        cell=a["cells"][0]
+        cell["focused"]=True
+        square=cell["name"].split()[0]
+        a["controls"]=[{"name":"Reset","focused":False}]
+        a["root_keyboard_focus"]=False
+        a["global_uia_focus"]={"available":True,"present":True,"owned":True,"focused":True,
+                               "role":"ControlType.DataItem","name":cell["name"]}
+        self.assertTrue(owns_board_focus(a,square))
+        a["global_uia_focus"]["owned"]=False
+        self.assertFalse(owns_board_focus(a,square))
+        a["global_uia_focus"]["owned"]=True
+        a["global_uia_focus"]["name"]="Different item"
+        self.assertFalse(owns_board_focus(a,square))
+
     def test_bad_golden_fails_closed(self):
         with tempfile.TemporaryDirectory() as folder:
             p=Path(folder)/"golden"

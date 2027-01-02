@@ -1,0 +1,103 @@
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -1079,7 +1079,7 @@
+ 
+     fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
+         let action_handler = A11yActionHandler(callbacks.action);
+-        let is_focused = unsafe { GetForegroundWindow() } == self.0.hwnd;
++        let is_focused = native_a11y_has_keyboard_focus(self.0.hwnd);
+ 
+         let adapter = accesskit_windows::Adapter::new(
+             accesskit_windows::HWND(self.0.hwnd.0),
+@@ -1094,21 +1094,46 @@
+         *self.state.a11y.borrow_mut() = Some(A11yState {
+             adapter,
+             activation_handler,
++            host_focused: is_focused,
+         });
+     }
+ 
+     fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
++        let actual_focus = native_a11y_has_keyboard_focus(self.0.hwnd);
+         let events = {
+             let mut a11y = self.state.a11y.borrow_mut();
+-            a11y.as_mut()
+-                .and_then(|a11y| a11y.adapter.update_if_active(|| tree_update))
++            let Some(a11y) = a11y.as_mut() else { return };
++            // WM_ACTIVATE may be missed, or describe an active window in a
++            // thread whose window is not foreground. Reconcile on actual
++            // tree publication on the owning UI thread. Remove host focus
++            // before publishing a changed tree on loss; grant it only after
++            // the latest tree on gain, to avoid a stale focused-node event.
++            if a11y.host_focused != actual_focus {
++                log::debug!(
++                    "AccessKit host focus reconciliation: {} -> {}",
++                    a11y.host_focused,
++                    actual_focus
++                );
++            }
++            let loss = if !actual_focus {
++                a11y.update_host_focus(false)
++            } else {
++                None
++            };
++            let update = a11y.adapter.update_if_active(|| tree_update);
++            let gain = if actual_focus {
++                a11y.update_host_focus(true)
++            } else {
++                None
++            };
++            [loss, update, gain]
+         };
+         // The borrow must be dropped before raising events, because
+         // `events.raise()` calls `UiaRaiseAutomationPropertyChangedEvent`
+         // which may send a nested `WM_GETOBJECT` back into this window
+         // procedure, re-entering `handle_wm_getobject` which also borrows
+         // `self.state.a11y`.
+-        if let Some(events) = events {
++        for events in events.into_iter().flatten() {
+             events.raise();
+         }
+     }
+@@ -1118,9 +1143,30 @@
+     }
+ }
+ 
++// Both conditions matter: GetFocus returns focus for the calling thread's
++// input queue even if it is not the foreground process. AccessKit should not
++// expose a focused descendant for an inactive or independently focused HWND.
++fn native_a11y_has_keyboard_focus(hwnd: HWND) -> bool {
++    unsafe { GetForegroundWindow() == hwnd && GetFocus() == hwnd }
++}
++
+ pub(crate) struct A11yState {
+     pub(crate) adapter: accesskit_windows::Adapter,
+     pub(crate) activation_handler: A11yActivationHandler,
++    host_focused: bool,
++}
++
++impl A11yState {
++    pub(crate) fn update_host_focus(
++        &mut self,
++        is_focused: bool,
++    ) -> Option<accesskit_windows::QueuedEvents> {
++        if self.host_focused == is_focused {
++            return None;
++        }
++        self.host_focused = is_focused;
++        self.adapter.update_window_focus_state(is_focused)
++    }
+ }
+ 
+ pub(crate) struct A11yActivationHandler {
+--- a/src/events.rs
++++ b/src/events.rs
+@@ -805,7 +805,7 @@
+             .a11y
+             .try_borrow_mut()
+             .ok()
+-            .and_then(|mut a11y| a11y.as_mut()?.adapter.update_window_focus_state(activated));
++            .and_then(|mut a11y| a11y.as_mut()?.update_host_focus(activated));
+         if let Some(events) = events {
+             events.raise();
+         }

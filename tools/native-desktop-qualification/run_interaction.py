@@ -300,6 +300,66 @@ def promotion(args,root,g):
         s.close()
 
 
+def owns_board_focus(scene, square):
+    global_focus=scene.get("global_uia_focus",{})
+    if focus(scene)!=[square]:
+        return False
+    cell=rows(scene)[square]
+    return (global_focus.get("available") is True
+            and global_focus.get("present") is True
+            and global_focus.get("owned") is True
+            and global_focus.get("focused") is True
+            and global_focus.get("name")==cell["name"]
+            and global_focus.get("role")=="ControlType.DataItem"
+            and scene.get("root_keyboard_focus") is False
+            and all(node.get("focused") is False for node in scene["controls"]))
+
+
+def background_has_no_focus(scene):
+    # UIA global focus is independently read from the desktop; the observer
+    # never discloses another process's name. All target subtree focus flags
+    # must be clear, not just the board cells.
+    global_focus=scene.get("global_uia_focus",{})
+    return (global_focus.get("available") is True
+            and global_focus.get("present") is True
+            and global_focus.get("owned") is False
+            and scene.get("root_keyboard_focus") is False
+            and not focus(scene)
+            and {"Reset","Undo","Redo","Flip board","High contrast","200% text"}.issubset(
+                {node["name"] for node in scene["controls"]})
+            and all(node.get("focused") is False for node in scene["controls"]))
+
+
+def background_focus(args,root,g):
+    # Two separately owned, disposable native fixture processes. Never send
+    # input into a background HWND or a user's unrelated application.
+    primary=Session(args,root)
+    peer=None
+    try:
+        primary.wait("primary-initial",lambda p,e:initial_board(p)["status"]=="passed" and bool(e) and e[0]["board96_sha256"]==g["start"])
+        primary.send("primary-activate","activate")
+        original=primary.enter_board()
+        primary.wait("primary-owned-focus",lambda p,e:owns_board_focus(p,original) and e[-1]["board96_sha256"]==g["start"])
+        peer=Session(args,root/"peer",PROMOTION)
+        peer.wait("peer-initial",lambda p,e:bool(e) and e[0]["board96_sha256"]==g["promotion_start"] and selected_piece(p,"A7","white pawn"))
+        peer.send("peer-activate","activate")
+        second=peer.enter_board()
+        peer.wait("peer-owned-focus",lambda p,e:owns_board_focus(p,second) and e[-1]["board96_sha256"]==g["promotion_start"])
+        primary.wait("primary-background",lambda p,e:background_has_no_focus(p) and e[-1]["board96_sha256"]==g["start"])
+        peer.wait("peer-still-foreground",lambda p,e:owns_board_focus(p,second) and e[-1]["board96_sha256"]==g["promotion_start"])
+        # Reactivate, without any Tab/click or synthetic native focus setting.
+        # Require the exact previously focused semantic square to reappear.
+        primary.send("primary-reactivate","activate")
+        primary.wait("primary-restored-focus",lambda p,e:owns_board_focus(p,original) and e[-1]["board96_sha256"]==g["start"])
+        peer.wait("peer-background",lambda p,e:background_has_no_focus(p) and e[-1]["board96_sha256"]==g["promotion_start"])
+        primary.wait("primary-still-foreground",lambda p,e:owns_board_focus(p,original) and e[-1]["board96_sha256"]==g["start"])
+        return {"background_focus_loss_and_reentry":True}
+    finally:
+        if peer is not None:
+            peer.close()
+        primary.close()
+
+
 def run(args):
     args.output.mkdir(exist_ok=False)
     report={"status":"failed","toolkit":args.toolkit,"platform":args.platform,"checks":{}}
@@ -308,6 +368,8 @@ def run(args):
             raise PermissionError("authorized disposable hosted session required")
         if getattr(args,"focus_trace",False) and (args.platform!="windows-uia" or args.toolkit!="gpui"):
             raise ValueError("focus trace requires exact GPUI Windows disposable lane")
+        if getattr(args,"background_focus",False) and not (getattr(args,"focus_trace",False) and args.platform=="windows-uia" and args.toolkit=="gpui"):
+            raise ValueError("background focus negative control requires exact GPUI Windows diagnostic")
         g=golden(args.golden)
         report["expected_board96"]=g
         with args.binary.open("rb") as f: report["binary_sha256"]=hashlib.file_digest(f,"sha256").hexdigest()
@@ -316,6 +378,8 @@ def run(args):
         scenarios=((promotion,"promotion"),(standard,"standard")) if promotion_first else ((standard,"standard"),(promotion,"promotion"))
         for scenario,name in scenarios:
             report["checks"].update(scenario(args,args.output/name,g))
+        if getattr(args,"background_focus",False):
+            report["checks"].update(background_focus(args,args.output/"background",g))
         report["status"]="passed"
     except PermissionError as exc:
         report["status"]="blocked";report["error"]=str(exc)
@@ -333,6 +397,7 @@ if __name__=="__main__":
     p.add_argument("--toolkit",choices=["gpui","egui"],required=True)
     p.add_argument("--focus-trace",action="store_true")
     p.add_argument("--promotion-first",action="store_true")
+    p.add_argument("--background-focus",action="store_true")
     for name in ("observer","input","binary","golden","output"):
         p.add_argument(f"--{name}",type=Path,required=True)
     sys.exit(run(p.parse_args()))

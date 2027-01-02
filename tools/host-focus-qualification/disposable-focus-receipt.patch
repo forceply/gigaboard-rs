@@ -1,0 +1,25 @@
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -1114,6 +1114,22 @@
+                     a11y.host_focused,
+                     actual_focus
+                 );
++                // This extra receipt is present only in the disposable
++                // research overlay, not the proposed upstream correction.
++                if matches!(
++                    std::env::var("GB_TEST_DISPOSABLE_DESKTOP").as_deref(),
++                    Ok("1")
++                ) && matches!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"))
++                    && matches!(
++                        std::env::var("GB_GPUI_HOST_FOCUS_TRACE").as_deref(),
++                        Ok("1")
++                    )
++                {
++                    eprintln!(
++                        "{{\"type\":\"native-host-focus-reconcile\",\"previous\":{},\"actual\":{}}}",
++                        a11y.host_focused, actual_focus
++                    );
++                }
+             }
+             let loss = if !actual_focus {
+                 a11y.update_host_focus(false)

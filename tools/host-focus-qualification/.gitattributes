@@ -1,0 +1,6 @@
+# The locked upstream license and reviewed patch bytes are verified on Windows.
+# Unified diff context markers on empty lines are required patch syntax.
+gpui-pre-windows-0.3.15-host-focus.patch -text whitespace=-blank-at-eol
+disposable-focus-receipt.patch -text
+LICENSE-APACHE -text
+build.sh text eol=lf
