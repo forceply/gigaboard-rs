@@ -1,7 +1,7 @@
 """Synthetic validator controls only: these are not native observations."""
 import copy
 import unittest
-from check_board import pure_move
+from check_board import pure_move, initial_board, resized
 
 def fixture():
     cells = [{"name": f"{file}{rank} empty", "role": "ControlType.DataItem", "bounds": [10+i*40, 20+j*40, 40, 40]}
@@ -49,6 +49,35 @@ class NativeGate(unittest.TestCase):
         a,b=fixture()
         b["cells"][0]["name"]="A1 white rook"
         self.assertRaises(ValueError,pure_move,a,b)
+
+    def test_initial_piece_identity(self):
+        a,_ = fixture()
+        order = ["rook","knight","bishop","queen","king","bishop","knight","rook"]
+        for node in a["cells"]:
+            square = node["name"].split()[0]
+            rank = int(square[1])
+            role = order[ord(square[0])-65]
+            piece = {1:"white "+role,2:"white pawn",7:"black pawn",8:"black "+role}.get(rank,"empty")
+            node["name"] = f"{square} {piece}"
+        self.assertEqual(initial_board(a)["status"],"passed")
+        a["cells"][0]["name"]="A1 white queen"
+        self.assertRaises(ValueError,initial_board,a)
+
+    def test_resize_fit_and_semantics(self):
+        a,_=fixture()
+        b=copy.deepcopy(a)
+        b["window_bounds"][2:]=[440,440]
+        self.assertEqual(resized(a,b)["status"],"passed")
+        b["cells"][0]["bounds"][0]=500
+        self.assertRaises(ValueError,resized,a,b)
+
+    def test_resize_overlap_or_no_resize(self):
+        a,_=fixture()
+        b=copy.deepcopy(a)
+        self.assertRaises(ValueError,resized,a,b)
+        b["window_bounds"][2:]=[440,440]
+        b["cells"][1]["bounds"]=b["cells"][0]["bounds"]
+        self.assertRaises(ValueError,resized,a,b)
 
 if __name__=="__main__":
     unittest.main()

@@ -22,7 +22,7 @@ dependencies based on these reports. Prefer accepted upstream fixes and
 actual released packages; keep the Linux patch isolated unless a separate
 tracked external mitigation is explicitly accepted.
 
-## Next bounded experiment (authorization pending)
+## Next bounded experiment (source reviewed; hosted execution pending)
 
 Use the exact public existing original adapter revisions, without the
 Linux overlay on either platform:
@@ -108,7 +108,7 @@ Reference [AX trust](https://developer.apple.com/documentation/applicationservic
    on authorized real devices remains separate; report any actual listening
    results only after real listening, never from accessibility tree evidence.
 
-This source-only checkpoint provides draft read-only collectors
+The preceding source-only checkpoint provided draft read-only collectors
 `tools/native-desktop-qualification/probe_windows.ps1` and
 `probe_macos.swift`, plus independent single pure-move validator with six
 synthetic regression controls. Collectors are not compiled/executed in the
@@ -118,3 +118,28 @@ the next reviewed stage, not a fabricated passing matrix. New source is
 first-party MIT and uses only documented native APIs; no external code or
 runtime dependency is included. The proposed workflow is not installed or
 dispatched in this checkpoint.
+
+## Hosted pilot candidate
+
+The next source-only change implements the first bounded native runner
+entry point. The workflow is trigger-scoped to the dedicated research branch
+and workflow file, permissions contents:read, no tags, releases or binary
+artifact uploads. Each native x64/ARM host is verified explicitly, uses
+two sequential exact original adapter builds, and retains both independent
+lane receipts. Native observer compilation/syntax admission occurs first.
+Windows uses SetWindowPos with NOACTIVATE/NOZORDER and separate NOSIZE or
+NOMOVE flags; macOS uses settable AXPosition/AXSize on the uniquely owned
+AX window. The Python driver starts only its own exact binary, polls
+independent observers, verifies two successive stable complete reports,
+checks actual start-position pieces, 64 labels and geometry, requires
+unchanged size and real origin displacement for pure move, then requires
+a real size change and complete nonoverlapping in-window geometry.
+Failed or blocked lanes fail aggregate qualification. It never sends
+keyboard events, grants permission, or captures screenshots. The macOS
+AX trust denial may prevent observation on public hosted runners; this is
+recorded rather than bypassed. Full keyboard/drag/zoom/physical listening
+remains the separately staged qualification. The current Linux environment
+has no Swift or Windows PowerShell compiler; these native sources are
+uncompiled and must pass the first actual runner step before any
+observation is admitted. Thirteen synthetic controls pass locally for
+geometry, environment authorization, process liveness and blocked state.

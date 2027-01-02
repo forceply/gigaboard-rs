@@ -4,10 +4,11 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 
-guard CommandLine.arguments.count == 3, let pid = Int32(CommandLine.arguments[1]) else {
+guard [3,6].contains(CommandLine.arguments.count), let pid = Int32(CommandLine.arguments[1]) else {
     fatalError("usage: probe_macos TARGET_PID OUTPUT")
 }
 let output = URL(fileURLWithPath: CommandLine.arguments[2])
+let action = CommandLine.arguments.count == 3 ? "observe" : CommandLine.arguments[3]
 var report: [String: Any] = ["status": "blocked", "platform": "macos-ax", "pid": Int(pid), "cells": []]
 enum Failure: Error { case unavailable(String) }
 func attribute(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -30,6 +31,7 @@ do {
     guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
         throw Failure.unavailable("No GUI security session")
     }
+    report["status"] = "failed"
     let owned = windows.filter { ($0[kCGWindowOwnerPID as String] as? Int) == Int(pid) && ($0[kCGWindowLayer as String] as? Int) == 0 }
     guard owned.count == 1, let id = owned[0][kCGWindowNumber as String] as? Int,
           let raw = owned[0][kCGWindowBounds as String] as? [String: NSNumber],
@@ -42,7 +44,31 @@ do {
     guard let axWindows = attribute(app, kAXWindowsAttribute) as? [AXUIElement], axWindows.count == 1 else {
         throw Failure.unavailable("Expected one independent AX window")
     }
-    var queue = [axWindows[0]]
+    let window = axWindows[0]
+    if action != "observe" {
+        guard CommandLine.arguments.count == 6, let a = Double(CommandLine.arguments[4]),
+              let b = Double(CommandLine.arguments[5]), a.isFinite, b.isFinite else {
+            throw Failure.unavailable("Invalid native geometry request")
+        }
+        let value: AXValue?
+        let key: String
+        if action == "move" {
+            var point = CGPoint(x: a, y: b)
+            value = AXValueCreate(.cgPoint, &point)
+            key = kAXPositionAttribute
+        } else if action == "resize" && a >= 320 && b >= 320 {
+            var size = CGSize(width: a, height: b)
+            value = AXValueCreate(.cgSize, &size)
+            key = kAXSizeAttribute
+        } else { throw Failure.unavailable("Unknown or invalid geometry action") }
+        var settable = DarwinBoolean(false)
+        guard AXUIElementIsAttributeSettable(window,key as CFString,&settable) == .success,
+              settable.boolValue, let value, AXUIElementSetAttributeValue(window,key as CFString,value) == .success else {
+            throw Failure.unavailable("Native AX window request refused")
+        }
+        report["status"] = "requested"
+    } else {
+    var queue = [window]
     var visited = 0
     var cells = [[String: Any]]()
     let pattern = #"^[A-H][1-8] (empty|(?:white|black) (?:pawn|knight|bishop|rook|queen|king))$"#
@@ -67,9 +93,10 @@ do {
     report["status"] = "observed"
     report["cells"] = cells
     report["node_count"] = visited
+    }
 } catch {
     report["error"] = String(describing: error)
 }
 let bytes = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
 try bytes.write(to: output)
-exit((report["status"] as? String) == "observed" ? 0 : 2)
+exit(["observed","requested"].contains(report["status"] as? String ?? "") ? 0 : 2)

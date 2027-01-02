@@ -37,6 +37,49 @@ def rows(report):
     return result
 
 
+def initial_board(report):
+    cells = rows(report)
+    names = ["rook","knight","bishop","queen","king","bishop","knight","rook"]
+    for i, file in enumerate("ABCDEFGH"):
+        for rank in range(1,9):
+            piece = {1: "white "+names[i], 2: "white pawn", 7: "black pawn", 8: "black "+names[i]}.get(rank, "empty")
+            square = f"{file}{rank}"
+            if cells[square]["name"] != f"{square} {piece}":
+                raise ValueError(f"wrong initial native piece: {square}")
+    fit(report)
+    return {"status":"passed","squares":64}
+
+
+def fit(report, tolerance=2):
+    cells = rows(report)
+    wx,wy,ww,wh = bounds(report["window_bounds"])
+    rectangles = [node["bounds"] for node in cells.values()]
+    for x,y,w,h in rectangles:
+        if x < wx-tolerance or y < wy-tolerance or x+w > wx+ww+tolerance or y+h > wy+wh+tolerance:
+            raise ValueError("native cell outside independently observed window")
+        if abs(w-h) > tolerance:
+            raise ValueError("native square is not square")
+    for i,(x,y,w,h) in enumerate(rectangles):
+        for xx,yy,ww,hh in rectangles[i+1:]:
+            if min(x+w,xx+ww)-max(x,xx)>tolerance and min(y+h,yy+hh)-max(y,yy)>tolerance:
+                raise ValueError("overlapping native cell geometry")
+    return {"status":"passed","squares":64}
+
+
+def resized(before, after):
+    a,b = rows(before),rows(after)
+    if any(before[k] != after[k] for k in ("platform","pid","window_id")):
+        raise ValueError("native window identity changed")
+    old,new = bounds(before["window_bounds"]), bounds(after["window_bounds"])
+    if max(abs(old[i]-new[i]) for i in (2,3)) < 30:
+        raise ValueError("independent window size did not change far enough")
+    for square in EXPECTED:
+        if a[square]["name"] != b[square]["name"] or a[square]["role"] != b[square]["role"]:
+            raise ValueError("resize changed native semantics")
+    fit(after)
+    return {"status":"passed","squares":64,"independent_size":[new[2],new[3]]}
+
+
 def pure_move(before, after, tolerance=2):
     """Compare actual origin displacement, not requested move or inferred screen origin."""
     a, b = rows(before), rows(after)

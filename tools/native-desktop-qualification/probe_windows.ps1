@@ -1,7 +1,9 @@
 # Independent native UIA tree observation of one caller-owned test process.
 # Windows PowerShell 5.1 in the actual interactive runner desktop.
 param([Parameter(Mandatory=$true)][int] $TargetPid,
-      [Parameter(Mandatory=$true)][string] $Output)
+      [Parameter(Mandatory=$true)][string] $Output,
+      [ValidateSet("observe","move","resize")][string] $Action="observe",
+      [int] $A=0, [int] $B=0)
 $ErrorActionPreference = "Stop"
 $report = @{status="blocked"; platform="windows-uia"; pid=$TargetPid; cells=@()}
 try {
@@ -9,6 +11,7 @@ try {
     if (-not [Environment]::UserInteractive) { throw "No interactive desktop" }
     $target = Get-Process -Id $TargetPid
     if ($target.SessionId -ne (Get-Process -Id $PID).SessionId) { throw "Different process session" }
+    $report.status="failed"
     if ($target.MainWindowHandle -eq [IntPtr]::Zero) { throw "No actual target window" }
     Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
     Add-Type @'
@@ -18,6 +21,8 @@ public static class NativeObservation {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L,T,R,B; }
     [DllImport("user32.dll",SetLastError=true)] public static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll",SetLastError=true)] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll",SetLastError=true)] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
 }
 '@
     # Per-monitor-v2 thread context: Win32 GetWindowRect and UIA physical
@@ -32,6 +37,20 @@ public static class NativeObservation {
         if (-not [NativeObservation]::GetWindowRect($handle,[ref]$rect)) { throw "Independent window rectangle unavailable" }
         $report.window_id = $handle.ToInt64().ToString()
         $report.window_bounds = @($rect.L,$rect.T,($rect.R-$rect.L),($rect.B-$rect.T))
+        $report.dpi = [NativeObservation]::GetDpiForWindow($handle)
+        if ($report.dpi -eq 0) { throw "Actual window DPI unavailable" }
+        if ($Action -ne "observe") {
+            # No activate or z-order change; only the owned HWND is affected.
+            # SWP_NOSIZE=1, SWP_NOMOVE=2, SWP_NOZORDER=4, SWP_NOACTIVATE=16.
+            if ($Action -eq "move") {
+                $ok = [NativeObservation]::SetWindowPos($handle,[IntPtr]::Zero,$A,$B,0,0,21)
+            } else {
+                if ($A -lt 320 -or $B -lt 320) { throw "Invalid requested fixture size" }
+                $ok = [NativeObservation]::SetWindowPos($handle,[IntPtr]::Zero,0,0,$A,$B,22)
+            }
+            if (-not $ok) { throw "Native window request refused" }
+            $report.status = "requested"
+        } else {
         $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
         $queue = New-Object 'System.Collections.Generic.Queue[System.Windows.Automation.AutomationElement]'
         $queue.Enqueue($root)
@@ -56,6 +75,7 @@ public static class NativeObservation {
         }
         $report.status="observed"
         $report.node_count=$count
+        }
     } finally {
         [void][NativeObservation]::SetThreadDpiAwarenessContext($prior)
     }
@@ -64,4 +84,4 @@ public static class NativeObservation {
 }
 $json = $report | ConvertTo-Json -Depth 8
 [IO.File]::WriteAllText($Output, $json, (New-Object Text.UTF8Encoding($false)))
-if ($report.status -ne "observed") { exit 2 }
+if ($report.status -notin @("observed","requested")) { exit 2 }
