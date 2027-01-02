@@ -180,6 +180,25 @@ class Session:
         return self.wait(label,ok)
 
 
+
+def single_gpui_select(events, prior_count, expected, digest):
+    """Reject an extra activation even when a later state happens to match."""
+    fresh = [e for e in events[prior_count:] if e["event"] == "select"]
+    if len(fresh) != 1 or fresh[0]["selected"] != expected or fresh[0]["board96_sha256"] != digest:
+        raise ValueError("one physical activation must yield one exact GPUI select transaction")
+    if events[-1]["selected"] != expected or events[-1]["board96_sha256"] != digest:
+        raise ValueError("final GPUI selection state differs after physical activation")
+    return True
+
+
+def settle_select(session, label, prior_count, expected, digest, square, piece):
+    time.sleep(.25)
+    scene, events=session.expect(label,digest,{square:piece},prior_count,
+                                 lambda p,e:e["selected"]==expected and focus(p)==[square])
+    single_gpui_select(events,prior_count,expected,digest)
+    return scene
+
+
 def standard(args,root,g):
     s=Session(args,root)
     evidence={}
@@ -190,9 +209,18 @@ def standard(args,root,g):
         s.rove("E2")
         count=len(audit(s.log,args.toolkit)); s.key("Enter","select-e2")
         s.expect("selected-e2",g["start"],{"E2":"white pawn"},count,lambda p,e:e["selected"]==12 and focus(p)==["E2"])
+        if args.toolkit=="gpui":
+            settle_select(s,"single-enter-e2",count,12,g["start"],"E2","white pawn")
+            for expected,label in ((None,"space-clear-e2"),(12,"space-select-e2")):
+                count=len(audit(s.log,args.toolkit))
+                s.key("Space",label)
+                settle_select(s,label,count,expected,g["start"],"E2","white pawn")
+            evidence["one_enter_and_space_transaction"]=True
         s.rove("E4")
         count=len(audit(s.log,args.toolkit)); s.key("Enter","e2-e4")
         s.expect("e4",g["e4"],{"E2":"empty","E4":"white pawn"},count)
+        if args.toolkit=="gpui":
+            settle_select(s,"single-enter-move",count,None,g["e4"],"E4","white pawn")
         evidence["keyboard_e2e4"]=g["e4"]
         s.key("Tab","board-exit")
         s.wait("board-exit",lambda p,e:not focus(p))

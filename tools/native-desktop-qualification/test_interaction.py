@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch, Mock
 
-from run_interaction import run, input_command, focus, control, golden, Session, START
+from run_interaction import run, input_command, focus, control, golden, Session, START, single_gpui_select
 from test_check_board import fixture
 
 
@@ -46,6 +46,14 @@ class InteractionGuards(unittest.TestCase):
         self.assertEqual(result[result.index("-WindowId")+1],"456")
         self.assertEqual(result[-8:],["-X","12","-Y","34","-ToX","56","-ToY","78"])
         self.assertEqual(input_command("macos-ax",Path("input"),123,"456","key","Enter"),["input","123","456","key","Enter","0","0","0","0"])
+
+    def test_extra_native_select_is_rejected_even_if_final_matches(self):
+        one={"event":"select","selected":12,"board96_sha256":START}
+        clear={"event":"select","selected":None,"board96_sha256":START}
+        self.assertTrue(single_gpui_select([one],0,12,START))
+        self.assertRaises(ValueError,single_gpui_select,[one,clear],0,12,START)
+        self.assertRaises(ValueError,single_gpui_select,[one,clear,one],0,12,START)
+        self.assertRaises(ValueError,single_gpui_select,[one],1,12,START)
 
     def test_bad_golden_fails_closed(self):
         with tempfile.TemporaryDirectory() as folder:

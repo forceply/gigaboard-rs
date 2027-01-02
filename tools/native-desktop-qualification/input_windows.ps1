@@ -2,7 +2,7 @@
 param([Parameter(Mandatory=$true)][int]$TargetPid,
       [Parameter(Mandatory=$true)][long]$WindowId,
       [ValidateSet("activate","key","click","drag")][string]$Action,
-      [ValidateSet("Tab","ShiftTab","Up","Down","Left","Right","Enter","Escape","Q","")][string]$Key="",
+      [ValidateSet("Tab","ShiftTab","Up","Down","Left","Right","Enter","Space","Escape","Q","")][string]$Key="",
       [int]$X=0,[int]$Y=0,[int]$ToX=0,[int]$ToY=0)
 $ErrorActionPreference="Stop"
 if ($env:GB_TEST_DISPOSABLE_DESKTOP -ne "1" -or $env:GITHUB_ACTIONS -ne "true" -or -not [Environment]::UserInteractive) {
@@ -90,7 +90,7 @@ try {
     switch($Action) {
         "activate" { [FixtureInput]::Activate($h,[uint32]$TargetPid) }
         "key" {
-            $keys=@{Tab=9;ShiftTab=9;Up=38;Down=40;Left=37;Right=39;Enter=13;Escape=27;Q=81}
+            $keys=@{Tab=9;ShiftTab=9;Up=38;Down=40;Left=37;Right=39;Enter=13;Space=32;Escape=27;Q=81}
             if (-not $keys.ContainsKey($Key)) {throw "Unapproved fixture key"}
             [FixtureInput]::Key($h,[uint32]$TargetPid,[uint16]$keys[$Key],($Key -eq "ShiftTab"))
         }

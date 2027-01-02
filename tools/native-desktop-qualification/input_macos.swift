@@ -63,7 +63,7 @@ do {
         for _ in 0..<20 {if NSWorkspace.shared.frontmostApplication?.processIdentifier == owner {break};Thread.sleep(forTimeInterval:0.05)}
         try foreground()
     case "key":
-        let keys:[String:CGKeyCode]=["Tab":48,"ShiftTab":48,"Up":126,"Down":125,"Left":123,"Right":124,"Enter":36,"Escape":53,"Q":12]
+        let keys:[String:CGKeyCode]=["Tab":48,"ShiftTab":48,"Up":126,"Down":125,"Left":123,"Right":124,"Enter":36,"Space":49,"Escape":53,"Q":12]
         guard let code=keys[key] else {throw Failure.refused("Unapproved fixture key")}
         try foreground()
         try postKey(code,true,key=="ShiftTab")
