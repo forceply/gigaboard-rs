@@ -51,6 +51,25 @@ public static class NativeObservation {
             if (-not $ok) { throw "Native window request refused" }
             $report.status = "requested"
         } else {
+        # Independently distinguish the global UIA focus from focus flags in
+        # the owned subtree. Never read a name from another process.
+        $report.root_keyboard_focus = $root.Current.HasKeyboardFocus
+        try {
+            $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+            if ($null -eq $focused) {
+                $report.global_uia_focus = @{available=$true;owned=$false;present=$false}
+            } else {
+                $owner = $focused.Current.ProcessId
+                $report.global_uia_focus = @{available=$true;owned=($owner -eq $TargetPid);present=$true}
+                if ($owner -eq $TargetPid) {
+                    $report.global_uia_focus.name = $focused.Current.Name
+                    $report.global_uia_focus.role = $focused.Current.ControlType.ProgrammaticName
+                    $report.global_uia_focus.focused = $focused.Current.HasKeyboardFocus
+                }
+            }
+        } catch {
+            $report.global_uia_focus = @{available=$false;owned=$false;present=$false}
+        }
         $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
         $queue = New-Object 'System.Collections.Generic.Queue[System.Windows.Automation.AutomationElement]'
         $queue.Enqueue($root)
@@ -66,7 +85,7 @@ public static class NativeObservation {
                     bounds=@($r.X,$r.Y,$r.Width,$r.Height); focused=$v.HasKeyboardFocus;
                     focusable=$v.IsKeyboardFocusable; enabled=$v.IsEnabled; offscreen=$v.IsOffscreen}
             }
-            if ($v.Name -in @("Undo","Redo","Flip board","Queen","Rook","Bishop","Knight","Cancel","Choose promotion","200% text","100% text","High contrast","Standard contrast")) {
+            if ($v.Name -in @("Reset","Undo","Redo","Flip board","Queen","Rook","Bishop","Knight","Cancel","Choose promotion","200% text","100% text","High contrast","Standard contrast")) {
                 $r = $v.BoundingRectangle
                 $report.controls += @{name=$v.Name; role=$v.ControlType.ProgrammaticName;
                     bounds=@($r.X,$r.Y,$r.Width,$r.Height); focused=$v.HasKeyboardFocus;

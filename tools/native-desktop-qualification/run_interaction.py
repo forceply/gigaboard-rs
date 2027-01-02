@@ -75,6 +75,19 @@ def input_command(platform, input_observer, pid, window, action, key="", xy=(0,0
     return [str(input_observer),str(pid),str(window),action,key or "Tab",str(xy[0]),str(xy[1]),str(to[0]),str(to[1])]
 
 
+def windows_focus_receipt(data, action):
+    """Diagnostic focus readbacks are independent of GPUI's own audit."""
+    if not isinstance(data,dict):
+        raise ValueError("missing independent Windows focus receipt")
+    for phase in ("before","after"):
+        value=data.get(phase)
+        if not isinstance(value,dict) or value.get("available") is not True:
+            raise ValueError(f"Windows focus observation unavailable: {phase}")
+        if action=="key" and value.get("ownedKeyboardFocus") is not True:
+            raise ValueError(f"Owned keyboard focus unavailable: {phase}")
+    return data
+
+
 class Session:
     def __init__(self,args,root,fen=None):
         self.args=args
@@ -83,6 +96,8 @@ class Session:
         self.log=root/"target.log"
         self.logfile=self.log.open("wb")
         cli=[str(args.binary.resolve()),"--audit"]
+        if getattr(args,"focus_trace",False):
+            cli.append("--focus-trace")
         if fen:
             cli += ["--fen",fen]
         self.child=subprocess.Popen(cli,stdout=self.logfile,stderr=subprocess.STDOUT)
@@ -135,11 +150,20 @@ class Session:
         self.ordinal+=1
         result=subprocess.run(input_command(self.args.platform,self.args.input,self.child.pid,self.window,action,key,xy,to),capture_output=True,timeout=20)
         (self.root/f"{self.ordinal:04}-{label}-input.log").write_bytes(result.stdout+result.stderr)
-        dump(self.root/f"{self.ordinal:04}-{label}-input.json",{"pid":self.child.pid,"window_id":self.window,"action":action,"key":key,"xy":xy,"to":to,"exit":result.returncode})
+        receipt={"pid":self.child.pid,"window_id":self.window,"action":action,"key":key,"xy":xy,"to":to,"exit":result.returncode}
+        diagnostic=getattr(self.args,"focus_trace",False)
+        if diagnostic:
+            try:
+                receipt["focus_observation"]=json.loads(result.stdout.decode("utf-8-sig"))
+            except (UnicodeDecodeError,json.JSONDecodeError) as exc:
+                receipt["focus_observation_error"]=str(exc)
+        dump(self.root/f"{self.ordinal:04}-{label}-input.json",receipt)
         if result.returncode == 3:
             raise PermissionError("Native input permission unavailable; no permission modified")
         if result.returncode:
             raise RuntimeError(f"native input refused: {label}")
+        if diagnostic:
+            windows_focus_receipt(receipt.get("focus_observation"),action)
 
     def key(self,key,label=None):
         self.send(label or key,"key",key=key)
@@ -282,11 +306,16 @@ def run(args):
     try:
         if os.environ.get("GB_TEST_DISPOSABLE_DESKTOP")!="1" or os.environ.get("GITHUB_ACTIONS")!="true":
             raise PermissionError("authorized disposable hosted session required")
+        if getattr(args,"focus_trace",False) and (args.platform!="windows-uia" or args.toolkit!="gpui"):
+            raise ValueError("focus trace requires exact GPUI Windows disposable lane")
         g=golden(args.golden)
         report["expected_board96"]=g
         with args.binary.open("rb") as f: report["binary_sha256"]=hashlib.file_digest(f,"sha256").hexdigest()
-        report["checks"].update(standard(args,args.output/"standard",g))
-        report["checks"].update(promotion(args,args.output/"promotion",g))
+        promotion_first=getattr(args,"promotion_first",False)
+        report["order"]="promotion-then-standard" if promotion_first else "standard-then-promotion"
+        scenarios=((promotion,"promotion"),(standard,"standard")) if promotion_first else ((standard,"standard"),(promotion,"promotion"))
+        for scenario,name in scenarios:
+            report["checks"].update(scenario(args,args.output/name,g))
         report["status"]="passed"
     except PermissionError as exc:
         report["status"]="blocked";report["error"]=str(exc)
@@ -302,6 +331,8 @@ if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("--platform",choices=["windows-uia","macos-ax"],required=True)
     p.add_argument("--toolkit",choices=["gpui","egui"],required=True)
+    p.add_argument("--focus-trace",action="store_true")
+    p.add_argument("--promotion-first",action="store_true")
     for name in ("observer","input","binary","golden","output"):
         p.add_argument(f"--{name}",type=Path,required=True)
     sys.exit(run(p.parse_args()))

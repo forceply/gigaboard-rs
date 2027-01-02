@@ -24,3 +24,9 @@
 - [ ] Actual native Mac VoiceOver and Windows 11 ARM Parallels JAWS testing where available; document unverified lanes.
 - [ ] Compare same trace/run conditions, visual usability, timing/RSS/binary and dependency-license costs; consider Xilem challenger only if appropriate.
 - [ ] Independent review and separate owner decision before production framework selection, release or app integration.
+
+## 5. GPUI fresh-window research
+- [x] Inspect actual failure, exact pinned toolkit ownership and prior origin/keyboard receipts; preserve alternate egui.
+- [x] Prepare bounded source-only native focus diagnostic and independent order contrast without changing application input routing.
+- [ ] Independently review and qualify the exact Windows diagnostic; classify actual owning layer before any runtime/upstream correction.
+- [ ] Complete owner-coordinated real native AT/speech and magnification acceptance before production integration.

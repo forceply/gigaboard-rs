@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch, Mock
 
-from run_interaction import run, input_command, focus, control, golden, Session, START, single_gpui_select
+from run_interaction import run, input_command, focus, control, golden, Session, START, single_gpui_select, windows_focus_receipt
 from test_check_board import fixture
 
 
@@ -54,6 +54,20 @@ class InteractionGuards(unittest.TestCase):
         self.assertRaises(ValueError,single_gpui_select,[one,clear],0,12,START)
         self.assertRaises(ValueError,single_gpui_select,[one,clear,one],0,12,START)
         self.assertRaises(ValueError,single_gpui_select,[one],1,12,START)
+
+    def test_windows_focus_receipt_requires_owned_keyboard_focus(self):
+        actual={"available":True,"ownedKeyboardFocus":True}
+        good={"before":actual,"after":actual}
+        self.assertEqual(windows_focus_receipt(good,"key"),good)
+        for bad in (None,{},{"before":actual,"after":None},
+                    {"before":dict(actual,available=False),"after":actual},
+                    {"before":dict(actual,ownedKeyboardFocus=False),"after":actual},
+                    {"before":actual,"after":dict(actual,ownedKeyboardFocus=False)}):
+            self.assertRaises(ValueError,windows_focus_receipt,bad,"key")
+        # Activation itself may transition an unfocused window into focus;
+        # only actual subsequent key dispatch requires ownership at both ends.
+        transition={"before":dict(actual,ownedKeyboardFocus=False),"after":actual}
+        self.assertEqual(windows_focus_receipt(transition,"activate"),transition)
 
     def test_bad_golden_fails_closed(self):
         with tempfile.TemporaryDirectory() as folder:

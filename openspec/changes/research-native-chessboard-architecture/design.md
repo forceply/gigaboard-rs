@@ -94,3 +94,16 @@ first-party original SVGs with original MIT license/notice. Native hosted CI
 Linux/Windows/macOS; real Mac VoiceOver and Windows 11 ARM Parallels JAWS only
 with suitable available device and no user foreground interference. Report
 actual platform/AT limits; no publication or production adoption.
+
+## GPUI host-integration focus follow-up (experimental)
+
+The owner prefers one framework for the existing GPUI desktop host.
+Keep the neutral GigaChess/Board96 model and independent egui reference.
+Investigate the actual fresh Windows focus-entry failure at its owning
+native layer before selecting an integration adapter; see
+`docs/research/gpui-fresh-window-focus-research.md`. A bounded disposable
+diagnostic compares actual owned keyboard HWND, global UIA focus and
+non-consuming GPUI pre/post Tab receipts, including both fixture orders.
+No compensating focus-steal, new shortcuts or waived interaction gate.
+Linux origin fix remains separately qualified pending upstream disposition.
+No production integration or publication by this change.

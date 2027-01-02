@@ -21,7 +21,28 @@ public static class FixtureInput {
     [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk,wScan; public uint dwFlags,time; public UIntPtr dwExtraInfo; }
     [StructLayout(LayoutKind.Explicit)] struct Union { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
     [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public Union u; }
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int left,top,right,bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct GUITHREADINFO {
+        public uint cbSize,flags;
+        public IntPtr hwndActive,hwndFocus,hwndCapture,hwndMenuOwner,hwndMoveSize,hwndCaret;
+        public RECT rcCaret;
+    }
+    public class FocusSnapshot {
+        public bool available { get; set; }
+        public bool ownedKeyboardFocus { get; set; }
+        public long foreground { get; set; }
+        public long active { get; set; }
+        public long focus { get; set; }
+        public long focusRoot { get; set; }
+        public uint flags { get; set; }
+        public bool alt { get; set; }
+        public bool control { get; set; }
+        public bool shift { get; set; }
+        public bool win { get; set; }
+    }
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll",SetLastError=true)] static extern bool GetGUIThreadInfo(uint id,ref GUITHREADINFO info);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,uint flags);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
@@ -32,6 +53,23 @@ public static class FixtureInput {
 
     static void Owner(IntPtr h,uint pid) {
         uint actual; if(h==IntPtr.Zero || GetWindowThreadProcessId(h,out actual)==0 || actual!=pid) throw new Exception("Target window ownership mismatch");
+    }
+    static bool Down(int key) { return (GetAsyncKeyState(key)&0x8000)!=0; }
+    public static FocusSnapshot Snapshot(IntPtr h,uint pid) {
+        Owner(h,pid);
+        uint actual; uint tid=GetWindowThreadProcessId(h,out actual);
+        GUITHREADINFO info=new GUITHREADINFO();
+        info.cbSize=(uint)Marshal.SizeOf(typeof(GUITHREADINFO));
+        bool ok=GetGUIThreadInfo(tid,ref info);
+        IntPtr root=ok && info.hwndFocus!=IntPtr.Zero?GetAncestor(info.hwndFocus,2):IntPtr.Zero;
+        uint focusPid=0;
+        if(ok && info.hwndFocus!=IntPtr.Zero) GetWindowThreadProcessId(info.hwndFocus,out focusPid);
+        return new FocusSnapshot {
+            available=ok, foreground=GetForegroundWindow().ToInt64(),
+            active=info.hwndActive.ToInt64(),focus=info.hwndFocus.ToInt64(),focusRoot=root.ToInt64(),
+            flags=info.flags,ownedKeyboardFocus=ok && focusPid==pid && root==h,
+            alt=Down(18),control=Down(17),shift=Down(16),win=Down(91)||Down(92)
+        };
     }
     static void Foreground(IntPtr h,uint pid) {
         Owner(h,pid); if(GetForegroundWindow()!=h) throw new Exception("Owned target is not foreground");
@@ -55,7 +93,11 @@ public static class FixtureInput {
         Foreground(h,pid);
     }
     public static void Key(IntPtr h,uint pid,ushort vk,bool shift) {
-        Foreground(h,pid); bool shiftDown=false; bool down=false; uint extended=(vk>=37 && vk<=40)?1u:0u;
+        Foreground(h,pid);
+        // Foreground alone is not proof that the intended thread owns
+        // keyboard focus. Do not inject a key when this readback disagrees.
+        if(!Snapshot(h,pid).ownedKeyboardFocus) throw new Exception("Owned keyboard focus HWND unavailable");
+        bool shiftDown=false; bool down=false; uint extended=(vk>=37 && vk<=40)?1u:0u;
         try {
             if(shift){Send(KeyInput(16,0));shiftDown=true;}
             Foreground(h,pid); Send(KeyInput(vk,extended));down=true;
@@ -87,6 +129,8 @@ $prior=[FixtureInput]::SetThreadDpiAwarenessContext([IntPtr](-4))
 if ($prior -eq [IntPtr]::Zero) {throw "Actual DPI context unavailable"}
 try {
     $h=[IntPtr]$WindowId
+    $before=[FixtureInput]::Snapshot($h,[uint32]$TargetPid)
+    try {
     switch($Action) {
         "activate" { [FixtureInput]::Activate($h,[uint32]$TargetPid) }
         "key" {
@@ -96,5 +140,13 @@ try {
         }
         "click" { [FixtureInput]::Pointer($h,[uint32]$TargetPid,$X,$Y,$X,$Y,$false) }
         "drag" { [FixtureInput]::Pointer($h,[uint32]$TargetPid,$X,$Y,$ToX,$ToY,$true) }
+    }
+    } finally {
+        # Retain independent focus observations even when a guard fails.
+        $after=$null
+        $afterError=$null
+        try { $after=[FixtureInput]::Snapshot($h,[uint32]$TargetPid) }
+        catch { $afterError=$_.Exception.Message }
+        @{before=$before;after=$after;after_error=$afterError} | ConvertTo-Json -Depth 4 -Compress | Write-Output
     }
 } finally { [void][FixtureInput]::SetThreadDpiAwarenessContext($prior) }

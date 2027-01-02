@@ -1,0 +1,114 @@
+name: GPUI fresh-window focus diagnostic
+on:
+  push:
+    branches: [research/gpui-fresh-window-focus-qualification]
+    paths: [.github/workflows/gpui-fresh-window-focus-pilot.yml]
+permissions:
+  contents: read
+jobs:
+  windows-focus:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      CARGO_BUILD_JOBS: '2'
+      GB_TEST_DISPOSABLE_DESKTOP: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: sources/gpui
+          ref: 9f1e8b2666890c98a069de5ca075d0ce9edf8984
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Exact native adapter and diagnostic checks
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          [[ "${{ runner.arch }}" == X64 ]]
+          python -c 'import shutil; assert shutil.disk_usage(".").free >= 5*1024**3'
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+          rustc +1.100.1 -Vv > evidence/compiler.txt
+          git rev-parse HEAD > evidence/harness-commit.txt
+          git rev-parse HEAD^{tree} > evidence/harness-tree.txt
+          python tools/native-desktop-qualification/test_check_board.py
+          python tools/native-desktop-qualification/test_run_pilot.py
+          python tools/native-desktop-qualification/test_interaction.py
+          (
+            cd sources/gpui
+            [[ "$(git rev-parse HEAD)" == 9f1e8b2666890c98a069de5ca075d0ce9edf8984 ]]
+            [[ "$(git rev-parse HEAD^{tree})" == a4ff5c076de232996d64bd86a2efc1d5aea51076 ]]
+            [[ "$(git rev-parse HEAD^)" == 652e6dd97b41b63515e435e7c19f43ebb53244ff ]]
+            [[ "$(git diff --name-only HEAD^ HEAD)" == prototypes/gpui/src/main.rs ]]
+            [[ "$(git hash-object src/lib.rs)" == 7ec1d93c8a3ce60a939cf6c64341bcc2baa61b2a ]]
+            [[ "$(git hash-object prototypes/gpui/Cargo.lock)" == 181974767655c8f9be258342fe3ba6b9be113bed ]]
+            [[ "$(git hash-object prototypes/gpui/src/main.rs)" == 6af20f788f2bc31913c0c41bd362e169595dcab8 ]]
+            [[ "$(git hash-object prototypes/gpui/tests/native_x11.py)" == a85ddbba97f5a78aaf36265b7c344e64bc2f4ea8 ]]
+            [[ -z "$(git status --porcelain)" ]]
+            git rev-parse HEAD
+            git rev-parse HEAD^{tree}
+            git hash-object prototypes/gpui/Cargo.lock src/lib.rs prototypes/gpui/src/main.rs
+          ) > evidence/source-identities.txt
+      - name: Native PowerShell parser checks
+        run: |
+          powershell.exe -NoProfile -NonInteractive -Command '$errors=$null; $tokens=$null; foreach($path in @("probe_windows.ps1","input_windows.ps1")) { [void][System.Management.Automation.Language.Parser]::ParseFile(("tools/native-desktop-qualification/"+$path),[ref]$tokens,[ref]$errors); if($errors.Count -ne 0){$errors | Out-String | Write-Error; exit 1} }'
+      - name: Exact native release build and existing correctness
+        working-directory: sources/gpui/prototypes/gpui
+        run: |
+          set -euo pipefail
+          cargo +1.100.1 fmt --all --check
+          cargo +1.100.1 clippy --release --locked --all-targets -- -D warnings
+          cargo +1.100.1 test --release --locked
+          cargo +1.100.1 build --release --locked
+      - name: Independent explicit FEN golden fixture
+        run: |
+          set -euo pipefail
+          test ! -e sources/gpui/examples/native_interaction_oracle.rs
+          cp tools/native-desktop-qualification/interaction_oracle.rs sources/gpui/examples/native_interaction_oracle.rs
+          (cd sources/gpui; cargo +1.100.1 run --locked --release --example native_interaction_oracle) > evidence/golden-board96.txt
+          rm sources/gpui/examples/native_interaction_oracle.rs
+          [[ -z "$(git -C sources/gpui status --porcelain)" ]]
+          python - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0,"tools/native-desktop-qualification")
+          from run_interaction import golden
+          print(golden(Path("evidence/golden-board96.txt")))
+          PY
+      - name: Both actual focus orders; preserve failures
+        run: |
+          set -euo pipefail
+          binary=sources/gpui/prototypes/gpui/target/release/gigaboard-rs-gpui-prototype.exe
+          sha256sum "$binary" > evidence/executable-SHA256.txt
+          base=(python tools/native-desktop-qualification/run_interaction.py --platform windows-uia --toolkit gpui --focus-trace --observer tools/native-desktop-qualification/probe_windows.ps1 --input tools/native-desktop-qualification/input_windows.ps1 --binary "$binary" --golden evidence/golden-board96.txt)
+          set +e
+          "${base[@]}" --output evidence/standard-first
+          standard_rc=$?
+          "${base[@]}" --promotion-first --output evidence/promotion-first
+          promotion_rc=$?
+          set -e
+          printf '{"standard_first_exit":%s,"promotion_first_exit":%s}\n' "$standard_rc" "$promotion_rc" > evidence/order-exits.json
+          python - <<'PY'
+          import json,pathlib
+          root=pathlib.Path("evidence")
+          exits=json.loads((root/"order-exits.json").read_text())
+          assert exits=={"standard_first_exit":0,"promotion_first_exit":0}
+          for ordering in ("standard-first","promotion-first"):
+              p=json.loads((root/ordering/"interaction-summary.json").read_text())
+              assert p["status"]=="passed" and p["checks"]["one_enter_and_space_transaction"] and p["checks"]["modal_tab_trap_and_escape"]
+          PY
+      - name: Retain exact diagnostics only; no executable distribution
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gpui-fresh-window-focus-windows-x64
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14
