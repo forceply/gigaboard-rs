@@ -377,8 +377,16 @@ def standard(binary, output, report):
         keyboard_blue=focus_pixels(app,"E4",output/"keyboard-focus.png")
         assert keyboard_blue >= 50, f"keyboard focus not visibly rendered: {keyboard_blue}"
         checks["focus_indicator_pixels"]={"pointer_blue":pointer_blue,"keyboard_blue":keyboard_blue}
+        before_key = len(events(log))
         key("Return")
         probe_until(lambda:position(app,"E4","E4 white pawn") and position(app,"E2","E2 empty"),"checked e2e4",child)
+        # A physical activation must have exactly one semantic select dispatch,
+        # not a direct key-down plus a framework-generated key-up click.
+        time.sleep(.25)
+        select_events = [event for event in events(log)[before_key:] if event["event"] == "select"]
+        assert len(select_events) == 1, f"one Enter, one selection transaction: {select_events}"
+        assert position(app,"E4","E4 white pawn") and position(app,"E2","E2 empty")
+        checks["single_enter_activation"] = True
         e4 = probe_until(lambda: (h if (h := event_hash(log,"select")) and h != before else None), "move event hash", child)
         assert e4 != before
         checks["keyboard_move_sha256"] = e4

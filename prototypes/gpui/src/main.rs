@@ -449,7 +449,10 @@ impl NativeBoard {
                 self.model.focus_step(0, 1);
                 self.focus_model_square(window, cx);
             }
-            "enter" | "space" => self.select(self.model.focused_square(), window, cx),
+            // The focused cell's on_click owns Enter/Space activation as well
+            // as pointer and assistive-technology activation. GPUI emits its
+            // keyboard click on key-up. Handling key-down here too can toggle
+            // a selection twice for one physical keypress.
             "escape" => {
                 self.model.cancel_selection();
                 self.message = "Selection cleared".into();
