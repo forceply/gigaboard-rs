@@ -78,3 +78,40 @@ platforms before admission; real Mac VoiceOver listening and full-screen
 zoom/Retina, Windows JAWS/NVDA/UIA actual speech and magnifier/200% OS DPI,
 Windows ARM, Linux Orca/Wayland remain explicitly unqualified. No new CI
 or publication authorized by this source-only revision.
+
+## Qualified first visual refinement and bounded follow-up
+
+Exact 2b13a4efe41e7ac032ac3d7c56ad7e143081b223 / tree
+0e79120a3d6a1002af6f1dbc3e131f74898488fd passed all ten natural PR jobs
+([egui 53261756563](https://github.com/forceply/gigaboard-rs/actions/runs/53261756563),
+[shared 53261756507](https://github.com/forceply/gigaboard-rs/actions/runs/53261756507)).
+Native artifact 18450747560 SHA-256
+`6a04cb9d8895fff55d46fef5e4213658afdbe135a7b32b6bad3a9b95c09966d6`,
+tested merge 8c78c20beaf153eb1138256ab147da2861b74acb tree exact above.
+Actual all64 cell geometry at 730×800 board 707, 760×850 app-200% board 569,
+360×420 board 280. Six controls each height44px standard/narrow and88px
+at app-200%, exact black/white tile samples, pointer focus 0 vs keyboard
+960 indicator pixels, native e2e4, drag e7e5, one-tab-stop, undo/redo,
+flip, inert modal, Escape restores pawn with unchanged geometry, Queen
+exact Board96. New screenshot critique: lone scale button at app-200%
+wastes an entire row; standard toolbar labels small despite good targets;
+narrow layout similarly wraps. White pieces on black tiles lost defining
+dark edges after replacement with white silhouette. Visually short idle/
+orientation status and a less repetitive modal heading are desirable.
+
+Prepare a separate compact successor with six painter icons/percent controls
+using one egui clickable/focusable response and WidgetInfo per target; verified
+exact egui 0.38.1 upstream `Context` maps focused Enter/Space and AccessKit
+Click requests to fake primary click, and `Response::widget_info` exposes
+label, role, bounds, focus/click actions, checkbox checked state. No parallel
+manual key handler or duplicate widget-info calls. Draw vector icons, not
+font-dependent glyphs. Tooltip labels and native names remain identical.
+Retain actual status semantics via distinct visual text, remove duplicate
+promotion instruction, and add an outer white halo *under* each original
+dark edge via a bounded transformation of immutable admitted SVG elements.
+Tests recover each of twelve original SVGs byte-for-byte by removing only
+the inserted halo style/elements. Actual native narrow/200% board threshold
+and single-row controls strengthened; test physical Enter and Space plus
+pointer exactly-one toolbar flip activation and native contrast checked state.
+No new source-only successor runtime, real native speech, Retina/OS zoom,
+Windows ARM interaction or production qualification claimed.

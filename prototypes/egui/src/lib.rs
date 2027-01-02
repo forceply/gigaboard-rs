@@ -553,7 +553,6 @@ impl BoardWidget {
         // A modal blocks pointer and keyboard navigation to the underlying board.
         egui::Modal::new(self.id.with("promotion")).show(ctx, |ui| {
             ui.heading("Promote pawn");
-            ui.label("Choose the new piece");
             ui.horizontal_wrapped(|ui| {
                 for (role, name) in [
                     (Promotion::Queen, "Queen"),
@@ -604,13 +603,34 @@ impl BoardWidget {
         };
         format!("{} • {side} to move", self.status)
     }
+    /// Short visible idle/orientation status; the complete event string remains
+    /// the accessible live status through `show_status`.
+    pub fn visible_status_text(&self, model: &BoardModel) -> String {
+        if matches!(
+            self.status.as_str(),
+            "Board ready" | "White orientation" | "Black orientation"
+        ) {
+            let side = if model.side_to_move() == Color::White {
+                "White"
+            } else {
+                "Black"
+            };
+            format!("{side} to move")
+        } else {
+            self.status_text(model)
+        }
+    }
     /// Explicit status node for accepted/rejected actions, not per-frame chatter.
     pub fn show_status(&self, ui: &mut Ui, model: &BoardModel) {
         // Side-to-move comes from the authoritative current model.
         let text = self.status_text(model);
         let response = ui.add(
-            egui::Label::new(egui::RichText::new(&text).size(STATUS_FONT_SIZE).strong())
-                .sense(Sense::hover()),
+            egui::Label::new(
+                egui::RichText::new(self.visible_status_text(model))
+                    .size(STATUS_FONT_SIZE)
+                    .strong(),
+            )
+            .sense(Sense::hover()),
         );
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_role(AxRole::Status);
@@ -668,21 +688,30 @@ fn paint_coordinate(
         foreground,
     );
     let rect = align.anchor_size(anchor, galley.size());
-    painter.rect_filled(rect, 0.0, background);
+    painter.rect_filled(rect, 1.5, background);
     painter.galley(rect.min, galley, foreground);
 }
+const HALO_STYLE: &str =
+    ".halo{fill:none;stroke:#ffffff;stroke-width:9.2;stroke-linejoin:round;stroke-linecap:round}\n";
 fn contrast_svg(original: &[u8]) -> Vec<u8> {
-    std::str::from_utf8(original)
-        .expect("original SVG UTF-8")
-        .replace(
-            ".edge{fill:none;stroke:#08090a;",
-            ".edge{fill:none;stroke:#ffffff;",
-        )
-        .replace(
-            ".edge{fill:none;stroke:#111213;",
-            ".edge{fill:none;stroke:#ffffff;",
-        )
-        .into_bytes()
+    // Only our embedded original SVGs are admitted. Add one white, wider
+    // outline immediately beneath each original self-closing edge element,
+    // retaining its dark defining stroke and all original interior details.
+    let text = std::str::from_utf8(original).expect("original SVG UTF-8");
+    let styled = text.replacen("<style>\n", &format!("<style>\n{HALO_STYLE}"), 1);
+    let mut out = String::with_capacity(styled.len() + 1024);
+    for segment in styled.split_inclusive("/>") {
+        if segment.ends_with("class=\"edge\"/>") {
+            let start = segment.rfind('<').expect("embedded edge element");
+            let (prefix, edge) = segment.split_at(start);
+            out.push_str(prefix);
+            out.push_str(&edge.replace("class=\"edge\"", "class=\"halo\""));
+            out.push_str(edge);
+        } else {
+            out.push_str(segment);
+        }
+    }
+    out.into_bytes()
 }
 
 fn paint_piece(ui: &Ui, rect: Rect, piece: PieceView, contrast_outline: bool) {
@@ -690,8 +719,8 @@ fn paint_piece(ui: &Ui, rect: Rect, piece: PieceView, contrast_outline: bool) {
         ($name:literal) => {{
             const ORIGINAL: &[u8] = include_bytes!(concat!("../../../assets/pieces/", $name));
             if contrast_outline {
-                // One presentation-only silhouette per original MIT SVG.
-                // Original artwork and license unchanged.
+                // One presentation-only outer halo per original MIT SVG.
+                // Original artwork, all defining edges and license unchanged.
                 static OUTLINED: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
                 let bytes = OUTLINED.get_or_init(|| contrast_svg(ORIGINAL));
                 (
@@ -734,7 +763,7 @@ mod presentation_tests {
         assert!(!Palette::default().high_contrast);
     }
     #[test]
-    fn contrast_svg_changes_only_the_original_outline_for_each_piece() {
+    fn contrast_svg_adds_halo_but_preserves_every_original_byte() {
         for name in [
             "wK", "wQ", "wR", "wB", "wN", "wP", "bK", "bQ", "bR", "bB", "bN", "bP",
         ] {
@@ -742,27 +771,40 @@ mod presentation_tests {
             let text = std::str::from_utf8(&original).unwrap();
             let changed = contrast_svg(&original);
             let changed = std::str::from_utf8(&changed).unwrap();
-            let stroke = if name.starts_with('w') {
-                "#111213"
-            } else {
-                "#08090a"
-            };
-            assert_eq!(
-                text.matches(&format!(".edge{{fill:none;stroke:{stroke};"))
-                    .count(),
-                1
-            );
-            assert_eq!(
-                changed.matches(".edge{fill:none;stroke:#ffffff;").count(),
-                1
-            );
-            assert_eq!(
-                changed.replace(
-                    ".edge{fill:none;stroke:#ffffff;",
-                    &format!(".edge{{fill:none;stroke:{stroke};")
-                ),
-                text
-            );
+            let original_edges = text.matches("class=\"edge\"/>").count();
+            assert!(original_edges > 0, "{name}");
+            assert_eq!(changed.matches(HALO_STYLE).count(), 1);
+            assert_eq!(changed.matches("class=\"edge\"/>").count(), original_edges);
+            assert_eq!(changed.matches("class=\"halo\"/>").count(), original_edges);
+            // Remove only new halo elements and the inserted style, then
+            // verify byte-identical original (including dark outlines).
+            let mut recovered = String::new();
+            for segment in changed.split_inclusive("/>") {
+                if segment.ends_with("class=\"halo\"/>") {
+                    recovered.push_str(&segment[..segment.rfind('<').unwrap()]);
+                } else {
+                    recovered.push_str(segment);
+                }
+            }
+            assert_eq!(recovered.replacen(HALO_STYLE, "", 1), text, "{name}");
         }
+    }
+    #[test]
+    fn short_visible_status_keeps_full_semantic_event() {
+        let model = BoardModel::startpos();
+        let mut widget = BoardWidget::new("status-test");
+        assert_eq!(widget.visible_status_text(&model), "White to move");
+        assert_eq!(widget.status_text(&model), "Board ready • White to move");
+        widget.status = "Black orientation".into();
+        assert_eq!(widget.visible_status_text(&model), "White to move");
+        assert_eq!(
+            widget.status_text(&model),
+            "Black orientation • White to move"
+        );
+        widget.status = "Illegal move. Position unchanged.".into();
+        assert_eq!(
+            widget.visible_status_text(&model),
+            widget.status_text(&model)
+        );
     }
 }

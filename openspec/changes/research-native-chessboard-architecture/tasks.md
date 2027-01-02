@@ -31,3 +31,9 @@
 - [ ] Qualify all current neutral model and egui tests, strict Clippy and exact locked native builds.
 - [ ] Capture actual standard, focus, high-contrast, 200%, narrow and promotion frames; verify actual controls, board geometry, accessibility semantics and compare against the prior exact artifact.
 - [ ] Complete physical user AT/magnification acceptance before production framework or app integration decision.
+
+## 6. Follow-up compact reference prototype (source-only)
+- [x] Inspect the exact 2b13a4e rendered Linux artifact and ten passing hosted jobs; record actual residual layout/outline concerns.
+- [x] Prepare a separate source-only refinement preserving all six native accessible targets, full live status, and original SVG outlines.
+- [ ] Qualify native compilation/tests and actual pixel review; strict one-row/board geometry and keyboard/AT state checks, all prior gates retained.
+- [ ] Complete real user AT and magnification acceptance; no production framework change or release.

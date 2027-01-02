@@ -168,7 +168,12 @@ def named(app, label, roles=("push button",)):
 
 
 def visible_bounds(app, window, label):
-    nodes=[node for node,role,name,_ in tree(app) if name==label and role!="table cell"]
+    # A hover tooltip may share a label; require the actual interactive
+    # semantic node for toolbar controls (never the tooltip's geometry).
+    roles=("push button","check box","toggle button") if label in (
+        "Flip board","Undo","Redo","Reset","High contrast","100% text","200% text") else None
+    nodes=[node for node,role,name,_ in tree(app) if name==label and
+           (role in roles if roles else role!="table cell")]
     assert len(nodes)==1, f"expected exactly one visible semantic label {label!r}, saw {len(nodes)}"
     x,y,w,h=rect(nodes[0],Atspi.CoordType.WINDOW)
     _,_,ww,wh=window_geometry(window)
@@ -280,6 +285,7 @@ def standard(binary,output,report):
         check["standard_targets"]={name:visible_bounds(app,window,name)
                                    for name in ("Flip board","Undo","Redo","Reset","High contrast","200% text")}
         assert all(w>=42 and h>=42 for _,_,w,h in check["standard_targets"].values())
+        assert max(v[1] for v in check["standard_targets"].values())-min(v[1] for v in check["standard_targets"].values())<=2
         assert events(log)[0]["board96_sha256"]==START
         assert grid(app)["E2"][1]=="E2 white pawn"
         screen(window,output/"standard.png",initial)
@@ -324,12 +330,25 @@ def standard(binary,output,report):
             wait(lambda:latest(log,lambda e:e["board96_sha256"]==digest),"exact "+name,child)
         check["undo_redo"]=True
         before=grid_geometry(app,window)["cells"]["A1"]["local"]
-        click(window,named(app,"Flip board"))
+        flip=named(app,"Flip board")
+        assert flip.get_component_iface().grab_focus(), "actual toolbar AT focus refused"
+        wait(lambda:flip.get_state_set().contains(Atspi.StateType.FOCUSED),"native toolbar keyboard focus",child)
+        flips=sum(e["event"]=="flip" for e in events(log))
+        key("Return")
         wait(lambda:grid_geometry(app,window)["cells"]["A1"]["local"]!=before,"actual orientation",child)
-        wait(lambda:latest(log,lambda e:e["orientation"]=="Black" and e["board96_sha256"]==E4),"flip shared parity",child)
+        wait(lambda:latest(log,lambda e:e["orientation"]=="Black" and e["board96_sha256"]==E4),"keyboard flip shared parity",child)
+        assert sum(e["event"]=="flip" for e in events(log))==flips+1
+        key("space")
+        wait(lambda:latest(log,lambda e:e["orientation"]=="White" and e["board96_sha256"]==E4),"Space flip back",child)
+        assert sum(e["event"]=="flip" for e in events(log))==flips+2
+        click(window,named(app,"Flip board"))
+        wait(lambda:latest(log,lambda e:e["orientation"]=="Black" and e["board96_sha256"]==E4),"pointer flip shared parity",child)
+        assert sum(e["event"]=="flip" for e in events(log))==flips+3
+        check["toolbar_enter_space_pointer_single_activation"]=True
         screen(window,output/"flipped.png")
         click(window,named(app,"High contrast",("check box","toggle button")))
         wait(lambda:latest(log,lambda e:e["high_contrast"]),"contrast toggle",child)
+        wait(lambda:named(app,"High contrast",("check box","toggle button")).get_state_set().contains(Atspi.StateType.CHECKED),"native contrast toggle checked state",child)
         screen(window,output/"high-contrast.png",grid_geometry(app,window),contrast=True)
         click(window,named(app,"200% text"))
         wait(lambda:latest(log,lambda e:e["text_scale"]==200),"actual native text scale",child)
@@ -344,15 +363,16 @@ def standard(binary,output,report):
             "actual enlarged visible status",child)
         report["scale_200_grid"]=wait(lambda:grid_geometry(app,window),"200% native board bounds",child)
         assert report["scale_200_grid"]["window_geometry"][2:]==[760,850]
-        # Old exact screenshot board was 469 physical pixels at 760x850.
+        # Prior exact qualified refined screenshot was 569px at 760x850.
         # Require material growth without clipping status, controls or cells.
         board=report["scale_200_grid"]["cells"]
         span=max(v["local"][0]+v["local"][2] for v in board.values())-min(v["local"][0] for v in board.values())
-        assert span>=500, ("200% board width",span)
+        assert span>=650, ("200% board width",span)
         check["scale_200_board_width"]=span
         check["scale_200_targets"]={name:visible_bounds(app,window,name)
                                     for name in ("Flip board","Undo","Redo","Reset","High contrast","100% text")}
         assert all(w>=84 and h>=84 for _,_,w,h in check["scale_200_targets"].values())
+        assert max(v[1] for v in check["scale_200_targets"].values())-min(v[1] for v in check["scale_200_targets"].values())<=2
         screen(window,output/"scale-200.png",report["scale_200_grid"],contrast=True)
         check["flip_contrast_and_200_geometry"]=True
         click(window,named(app,"100% text"))
@@ -364,6 +384,11 @@ def standard(binary,output,report):
         check["narrow_targets"]={name:visible_bounds(app,window,name)
                                  for name in ("Flip board","Undo","Redo","Reset","High contrast","200% text")}
         assert all(w>=42 and h>=42 for _,_,w,h in check["narrow_targets"].values())
+        assert max(v[1] for v in check["narrow_targets"].values())-min(v[1] for v in check["narrow_targets"].values())<=2
+        board=report["narrow_grid"]["cells"]
+        span=max(v["local"][0]+v["local"][2] for v in board.values())-min(v["local"][0] for v in board.values())
+        assert span>=320, ("360x420 board width",span)
+        check["narrow_board_width"]=span
         visible_bounds(app,window,"Black orientation • Black to move")
         screen(window,output/"narrow.png",report["narrow_grid"],contrast=True)
     finally:

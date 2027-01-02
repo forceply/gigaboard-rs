@@ -115,3 +115,22 @@ remove the native semantic names, roving Tab, keyboard/pointer distinction,
 checked model, or authoritative status. This is independent presentation
 work, not an engine change or a production release. Screenshots and native
 geometry checks are required before accepting the revised appearance.
+
+### Follow-up: compact controls after actual screenshot review
+
+The exact prior 2b13a4e candidate achieved 707px standard, 569px app-200% and
+280px narrow board widths; all six controls had 44px standard / 88px scaled
+heights. The 200% screenshot still showed a lone scale action on the second
+row. A source-only successor shall render six compact vector/percent controls,
+all with individual meaningful native semantic names and built-in click
+activation on exactly one focusable 44 logical-point target. Contrast remains
+an explicitly checked native control; hover help is available. Keep physical
+keyboard/AT/pointer activation and visible focus independently tested.
+The full live status remains semantic even when idle/orientation prose is
+shortened visually; meaningful failures/selections stay visible. Retain dark
+defining piece edges and derive a wider contrasting white halo underneath
+each edge on black tiles without changing the embedded originals. Remove
+only duplicate promotion instruction. No dependency change or production
+adoption. Require actual one-row geometry at 730×800/100%, 760×850/200% and
+360×420/100% with all six targets in view; >=650px board at 200% and >=320px
+at narrow. Recheck every prior native gate and exact artifact identity.
