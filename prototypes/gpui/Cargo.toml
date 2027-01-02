@@ -1,0 +1,19 @@
+[package]
+name = "gigaboard-rs-gpui-prototype"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Experimental native GPUI adapter for the GigaBoard Rust comparison"
+
+# Keep this toolchain/dependency graph independent of the neutral board crate
+# and other toolkit experiments.
+[workspace]
+[dependencies]
+gigaboard-rs = { path = "../.." }
+gpui-kit = "=0.12.0"
+serde_json = "1"
+sha2 = "0.10"
+
+[lints.rust]
+unsafe_code = "forbid"
