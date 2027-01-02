@@ -9,8 +9,11 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"shared"))
+from contrast_pixels import monochrome_pixels
 
 from PIL import Image
 import gi
@@ -235,7 +238,12 @@ def screen(window, path, geometry=None, contrast=False):
                     checks.append(all(abs(a-b)<=15 for a,b in zip(actual,expected)))
             last = f"{rgb.size}, color checks {checks}, varied={colors is None or len(colors)>=24}"
             if path.stat().st_size>1000 and (colors is None or len(colors)>=24) and all(checks):
-                return
+                if not contrast:
+                    return
+                try:
+                    return monochrome_pixels(rgb,geometry["cells"],"local")
+                except AssertionError as exc:
+                    last=f"actual monochrome pixels: {exc}"
         time.sleep(.2)
     raise AssertionError(f"actual rendered window absent/incorrect: {last}")
 
@@ -349,7 +357,7 @@ def standard(binary,output,report):
         click(window,named(app,"High contrast",("check box","toggle button")))
         wait(lambda:latest(log,lambda e:e["high_contrast"]),"contrast toggle",child)
         wait(lambda:named(app,"High contrast",("check box","toggle button")).get_state_set().contains(Atspi.StateType.CHECKED),"native contrast toggle checked state",child)
-        screen(window,output/"high-contrast.png",grid_geometry(app,window),contrast=True)
+        check["monochrome_standard_pixels"]=screen(window,output/"high-contrast.png",grid_geometry(app,window),contrast=True)
         click(window,named(app,"200% text"))
         wait(lambda:latest(log,lambda e:e["text_scale"]==200),"actual native text scale",child)
         command("xdotool","windowsize","--sync",window,760,850)
@@ -373,7 +381,7 @@ def standard(binary,output,report):
                                     for name in ("Flip board","Undo","Redo","Reset","High contrast","100% text")}
         assert all(w>=84 and h>=84 for _,_,w,h in check["scale_200_targets"].values())
         assert max(v[1] for v in check["scale_200_targets"].values())-min(v[1] for v in check["scale_200_targets"].values())<=2
-        screen(window,output/"scale-200.png",report["scale_200_grid"],contrast=True)
+        check["monochrome_200_pixels"]=screen(window,output/"scale-200.png",report["scale_200_grid"],contrast=True)
         check["flip_contrast_and_200_geometry"]=True
         click(window,named(app,"100% text"))
         wait(lambda:latest(log,lambda e:e["text_scale"]==100),"restore actual text scale",child)
@@ -390,7 +398,7 @@ def standard(binary,output,report):
         assert span>=320, ("360x420 board width",span)
         check["narrow_board_width"]=span
         visible_bounds(app,window,"Black orientation • Black to move")
-        screen(window,output/"narrow.png",report["narrow_grid"],contrast=True)
+        check["monochrome_narrow_pixels"]=screen(window,output/"narrow.png",report["narrow_grid"],contrast=True)
     finally:
         stop(child)
 

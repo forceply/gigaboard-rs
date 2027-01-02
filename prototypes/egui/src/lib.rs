@@ -7,6 +7,8 @@ use egui::{
     accesskit::{Action, Live},
 };
 use gigaboard_rs::{BoardAction, BoardModel, Color, Orientation, PieceView, Promotion, Role};
+#[path = "../../shared/piece_art.rs"]
+mod piece_art;
 
 /// Shared visual status size in logical points, also used for host allocation.
 pub const STATUS_FONT_SIZE: f32 = 16.0;
@@ -46,8 +48,8 @@ impl Palette {
         Self {
             light: Color32::WHITE,
             dark: Color32::BLACK,
-            last: Color32::from_rgb(255, 255, 85),
-            selection: Color32::from_rgb(255, 255, 85),
+            last: color32(piece_art::LAST_COLOR),
+            selection: color32(piece_art::SELECTION_COLOR),
             destination: Color32::from_rgb(12, 38, 50),
             capture: Color32::from_rgb(172, 15, 15),
             coordinate_light: Color32::BLACK,
@@ -335,10 +337,10 @@ impl BoardWidget {
                 );
                 let is_last = last.is_some_and(|(from, to)| sq == from || sq == to);
                 let is_selected = selected == Some(sq);
-                if is_last {
+                if is_last && !self.palette.high_contrast {
                     painter.rect_filled(cell, 0.0, self.palette.last);
                 }
-                if is_selected {
+                if is_selected && !self.palette.high_contrast {
                     painter.rect_filled(cell, 0.0, self.palette.selection);
                 }
                 if self.drag != Some(sq)
@@ -348,7 +350,9 @@ impl BoardWidget {
                         &cells,
                         cell.shrink(square_size * 0.025),
                         piece,
-                        self.palette.high_contrast && is_dark && !is_last && !is_selected,
+                        self.palette.high_contrast,
+                        is_dark,
+                        false,
                     );
                 }
                 if targets.contains(&sq) {
@@ -374,15 +378,35 @@ impl BoardWidget {
                         );
                     }
                 }
+                if is_last && self.palette.high_contrast {
+                    paint_last_markers(painter, cell, square_size, self.palette.last);
+                }
                 // Selection owns an inset solid border independently of fill;
                 // keyboard focus below is a separate double outline.
                 if is_selected {
-                    painter.rect_stroke(
-                        cell.shrink(square_size * 0.10),
-                        0.0,
-                        Stroke::new((square_size * 0.045).max(2.0), Color32::BLACK),
-                        StrokeKind::Inside,
-                    );
+                    let inset = cell.shrink(square_size * 0.10);
+                    if self.palette.high_contrast {
+                        let width = (square_size * 0.06).clamp(3., 6.);
+                        painter.rect_stroke(
+                            inset,
+                            0.0,
+                            Stroke::new(width, Color32::BLACK),
+                            StrokeKind::Inside,
+                        );
+                        painter.rect_stroke(
+                            inset.shrink(1.),
+                            0.0,
+                            Stroke::new((width - 2.).max(1.), self.palette.selection),
+                            StrokeKind::Inside,
+                        );
+                    } else {
+                        painter.rect_stroke(
+                            inset,
+                            0.0,
+                            Stroke::new((square_size * 0.045).max(2.), Color32::BLACK),
+                            StrokeKind::Inside,
+                        );
+                    }
                 }
                 // Focus marker only while keyboard/accessibility focus is actually
                 // on the board; last move and selection are distinct overlays.
@@ -511,7 +535,9 @@ impl BoardWidget {
                 &grid,
                 Rect::from_center_size(pointer, Vec2::splat(square_size)),
                 piece,
-                false,
+                self.palette.high_contrast,
+                true,
+                true,
             );
         }
         // Coordinate labels are decorative (each cell already has its full
@@ -691,55 +717,75 @@ fn paint_coordinate(
     painter.rect_filled(rect, 1.5, background);
     painter.galley(rect.min, galley, foreground);
 }
-const HALO_STYLE: &str =
-    ".halo{fill:none;stroke:#ffffff;stroke-width:9.2;stroke-linejoin:round;stroke-linecap:round}\n";
-fn contrast_svg(original: &[u8]) -> Vec<u8> {
-    // Only our embedded original SVGs are admitted. Add one white, wider
-    // outline immediately beneath each original self-closing edge element,
-    // retaining its dark defining stroke and all original interior details.
-    let text = std::str::from_utf8(original).expect("original SVG UTF-8");
-    // The original checkout may use CRLF on Windows. Insert after the
-    // existing line terminator without rewriting any original byte.
-    let style_end = text.find("<style>").expect("embedded SVG style") + "<style>".len();
-    let tail = &text[style_end..];
-    let insertion = style_end
-        + if tail.starts_with("\r\n") {
-            2
-        } else if tail.starts_with('\n') {
-            1
-        } else {
-            0
-        };
-    let (before, after) = text.split_at(insertion);
-    let styled = format!("{before}{HALO_STYLE}{after}");
-    let mut out = String::with_capacity(styled.len() + 1024);
-    for segment in styled.split_inclusive("/>") {
-        if segment.ends_with("class=\"edge\"/>") {
-            let start = segment.rfind('<').expect("embedded edge element");
-            let (prefix, edge) = segment.split_at(start);
-            out.push_str(prefix);
-            out.push_str(&edge.replace("class=\"edge\"", "class=\"halo\""));
-            out.push_str(edge);
-        } else {
-            out.push_str(segment);
-        }
-    }
-    out.into_bytes()
+fn color32(color: [u8; 3]) -> Color32 {
+    Color32::from_rgb(color[0], color[1], color[2])
 }
 
-fn paint_piece(ui: &Ui, rect: Rect, piece: PieceView, contrast_outline: bool) {
+fn paint_last_markers(painter: &egui::Painter, cell: Rect, side: f32, color: Color32) {
+    let (length, thickness, inset) = piece_art::corner_extent(side);
+    for (corner, dx, dy) in [
+        (cell.right_top() + Vec2::new(-inset, inset), -length, length),
+        (
+            cell.left_bottom() + Vec2::new(inset, -inset),
+            length,
+            -length,
+        ),
+    ] {
+        // Paint both arms with a black backing first, then gold, so their
+        // shared junction is uninterrupted and visible on either tile.
+        for (width, ink) in [
+            (thickness, Color32::BLACK),
+            ((thickness - 2.).max(1.), color),
+        ] {
+            painter.line_segment(
+                [corner, corner + Vec2::new(dx, 0.)],
+                Stroke::new(width, ink),
+            );
+            painter.line_segment(
+                [corner, corner + Vec2::new(0., dy)],
+                Stroke::new(width, ink),
+            );
+        }
+    }
+}
+
+fn paint_piece(
+    ui: &Ui,
+    rect: Rect,
+    piece: PieceView,
+    high_contrast: bool,
+    on_dark: bool,
+    floating: bool,
+) {
     macro_rules! asset {
         ($name:literal) => {{
             const ORIGINAL: &[u8] = include_bytes!(concat!("../../../assets/pieces/", $name));
-            if contrast_outline {
-                // One presentation-only outer halo per original MIT SVG.
-                // Original artwork, all defining edges and license unchanged.
-                static OUTLINED: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-                let bytes = OUTLINED.get_or_init(|| contrast_svg(ORIGINAL));
-                (
-                    concat!("bytes://gigaboard/contrast/", $name),
-                    bytes.as_slice(),
-                )
+            if high_contrast {
+                static FLAT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+                static DARK: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+                static FLOATING: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+                let black = piece.color == Color::Black;
+                if floating && !black {
+                    let bytes = FLOATING.get_or_init(|| piece_art::floating_svg(ORIGINAL, false));
+                    (
+                        concat!("bytes://gigaboard/monochrome-floating/", $name),
+                        bytes.as_slice(),
+                    )
+                } else if on_dark || floating {
+                    let bytes =
+                        DARK.get_or_init(|| piece_art::monochrome_svg(ORIGINAL, black, true));
+                    (
+                        concat!("bytes://gigaboard/monochrome-dark/", $name),
+                        bytes.as_slice(),
+                    )
+                } else {
+                    let bytes =
+                        FLAT.get_or_init(|| piece_art::monochrome_svg(ORIGINAL, black, false));
+                    (
+                        concat!("bytes://gigaboard/monochrome/", $name),
+                        bytes.as_slice(),
+                    )
+                }
             } else {
                 (concat!("bytes://gigaboard/", $name), ORIGINAL)
             }
@@ -774,37 +820,6 @@ mod presentation_tests {
         assert_ne!(p.focus, p.selection);
         assert!(p.high_contrast);
         assert!(!Palette::default().high_contrast);
-    }
-    #[test]
-    fn contrast_svg_adds_halo_but_preserves_every_original_byte() {
-        for name in [
-            "wK", "wQ", "wR", "wB", "wN", "wP", "bK", "bQ", "bR", "bB", "bN", "bP",
-        ] {
-            let original = std::fs::read(format!("../../assets/pieces/{name}.svg")).unwrap();
-            let original_text = std::str::from_utf8(&original).unwrap();
-            let lf = original_text.replace("\r\n", "\n");
-            let crlf = lf.replace('\n', "\r\n");
-            for text in [original_text, lf.as_str(), crlf.as_str()] {
-                let changed = contrast_svg(text.as_bytes());
-                let changed = std::str::from_utf8(&changed).unwrap();
-                let original_edges = text.matches("class=\"edge\"/>").count();
-                assert!(original_edges > 0, "{name}");
-                assert_eq!(changed.matches(HALO_STYLE).count(), 1, "{name}");
-                assert_eq!(changed.matches("class=\"edge\"/>").count(), original_edges);
-                assert_eq!(changed.matches("class=\"halo\"/>").count(), original_edges);
-                // Remove only new halo elements and inserted style, then
-                // recover the exact input bytes (including LF or CRLF).
-                let mut recovered = String::new();
-                for segment in changed.split_inclusive("/>") {
-                    if segment.ends_with("class=\"halo\"/>") {
-                        recovered.push_str(&segment[..segment.rfind('<').unwrap()]);
-                    } else {
-                        recovered.push_str(segment);
-                    }
-                }
-                assert_eq!(recovered.replacen(HALO_STYLE, "", 1), text, "{name}");
-            }
-        }
     }
     #[test]
     fn short_visible_status_keeps_full_semantic_event() {

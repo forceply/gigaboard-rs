@@ -134,3 +134,9 @@ only duplicate promotion instruction. No dependency change or production
 adoption. Require actual one-row geometry at 730×800/100%, 760×850/200% and
 360×420/100% with all six targets in view; >=650px board at 200% and >=320px
 at narrow. Recheck every prior native gate and exact artifact identity.
+
+### Owner-selected direction and contrast/latency qualification
+
+The owner's actual 2027-01-02 Mac review selects egui as the intended native board adapter, with the GPUI alternative retained as experimental comparison/upstream diagnostic only. Owner-observed VoiceOver speech and perceived responsiveness outweigh earlier automated tree flags. Native speech, keyboard semantics, contrast and real presentation latency remain release gates; no automatic integration or publication.
+
+Implement the shared prototype-only monochrome palette and non-filled high-contrast markers from our original geometry, independent of model or toolkit. Preserve the normal theme, exact model events, focus and artwork license. Require all four piece/tile combinations, actual owner-device visual/AT review, responsive and 200% rendered evidence. Use the matched physical-frame test plan and constrained optional reduced-motion policy documented in `docs/research/monochrome-and-interaction-latency.md`; no timed animation is claimed or introduced by this contrast proposal.
