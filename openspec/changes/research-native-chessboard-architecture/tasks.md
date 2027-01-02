@@ -24,3 +24,10 @@
 - [ ] Actual native Mac VoiceOver and Windows 11 ARM Parallels JAWS testing where available; document unverified lanes.
 - [ ] Compare same trace/run conditions, visual usability, timing/RSS/binary and dependency-license costs; consider Xilem challenger only if appropriate.
 - [ ] Independent review and separate owner decision before production framework selection, release or app integration.
+
+## 5. Experimental egui reference refinement
+- [x] Analyze actual prior Linux screenshots and native Mac/Windows interaction and geometry receipts; document experimental direction and limitations.
+- [x] Prepare isolated source-only presentation candidate on exact egui adapter; no runtime or release acceptance implied.
+- [ ] Qualify all current neutral model and egui tests, strict Clippy and exact locked native builds.
+- [ ] Capture actual standard, focus, high-contrast, 200%, narrow and promotion frames; verify actual controls, board geometry, accessibility semantics and compare against the prior exact artifact.
+- [ ] Complete physical user AT/magnification acceptance before production framework or app integration decision.

@@ -8,6 +8,9 @@ use egui::{
 };
 use gigaboard_rs::{BoardAction, BoardModel, Color, Orientation, PieceView, Promotion, Role};
 
+/// Shared visual status size in logical points, also used for host allocation.
+pub const STATUS_FONT_SIZE: f32 = 16.0;
+
 /// Presentation colors, independently configurable without changing chess state.
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -20,6 +23,7 @@ pub struct Palette {
     pub coordinate_light: Color32,
     pub coordinate_dark: Color32,
     pub focus: Color32,
+    pub high_contrast: bool,
 }
 impl Default for Palette {
     fn default() -> Self {
@@ -28,11 +32,12 @@ impl Default for Palette {
             dark: Color32::from_rgb(118, 150, 86),
             last: Color32::from_rgba_unmultiplied(255, 255, 51, 115),
             selection: Color32::from_rgba_unmultiplied(255, 255, 51, 140),
-            destination: Color32::from_black_alpha(36),
-            capture: Color32::from_black_alpha(77),
-            coordinate_light: Color32::from_rgb(118, 150, 86),
+            destination: Color32::from_rgb(35, 59, 25),
+            capture: Color32::from_rgb(35, 59, 25),
+            coordinate_light: Color32::from_rgb(35, 59, 25),
             coordinate_dark: Color32::from_rgb(238, 238, 210),
             focus: Color32::from_rgb(17, 81, 177),
+            high_contrast: false,
         }
     }
 }
@@ -40,14 +45,15 @@ impl Palette {
     pub fn high_contrast() -> Self {
         Self {
             light: Color32::WHITE,
-            dark: Color32::from_rgb(100, 120, 130),
-            last: Color32::from_rgb(221, 212, 116),
-            selection: Color32::from_rgb(147, 207, 255),
+            dark: Color32::BLACK,
+            last: Color32::from_rgb(255, 255, 85),
+            selection: Color32::from_rgb(255, 255, 85),
             destination: Color32::from_rgb(12, 38, 50),
             capture: Color32::from_rgb(172, 15, 15),
             coordinate_light: Color32::BLACK,
             coordinate_dark: Color32::WHITE,
             focus: Color32::from_rgb(20, 45, 160),
+            high_contrast: true,
         }
     }
 }
@@ -327,20 +333,40 @@ impl BoardWidget {
                         self.palette.light
                     },
                 );
-                if last.is_some_and(|(from, to)| sq == from || sq == to) {
+                let is_last = last.is_some_and(|(from, to)| sq == from || sq == to);
+                let is_selected = selected == Some(sq);
+                if is_last {
                     painter.rect_filled(cell, 0.0, self.palette.last);
                 }
-                if selected == Some(sq) {
+                if is_selected {
                     painter.rect_filled(cell, 0.0, self.palette.selection);
+                }
+                if self.drag != Some(sq)
+                    && let Some(piece) = model.piece_at(sq)
+                {
+                    paint_piece(
+                        &cells,
+                        cell.shrink(square_size * 0.025),
+                        piece,
+                        self.palette.high_contrast && is_dark && !is_last && !is_selected,
+                    );
                 }
                 if targets.contains(&sq) {
                     if model.piece_at(sq).is_some() {
+                        // Place capture indicators above the piece so the
+                        // outline never disappears behind its silhouette.
                         painter.circle_stroke(
                             cell.center(),
-                            square_size * 0.43,
-                            Stroke::new((square_size * 0.07).max(1.0), self.palette.capture),
+                            square_size * 0.44,
+                            Stroke::new((square_size * 0.09).max(2.0), Color32::WHITE),
+                        );
+                        painter.circle_stroke(
+                            cell.center(),
+                            square_size * 0.44,
+                            Stroke::new((square_size * 0.045).max(1.0), self.palette.capture),
                         );
                     } else {
+                        painter.circle_filled(cell.center(), square_size * 0.16, Color32::WHITE);
                         painter.circle_filled(
                             cell.center(),
                             square_size * 0.13,
@@ -348,10 +374,15 @@ impl BoardWidget {
                         );
                     }
                 }
-                if self.drag != Some(sq)
-                    && let Some(piece) = model.piece_at(sq)
-                {
-                    paint_piece(&cells, cell.shrink(square_size * 0.025), piece);
+                // Selection owns an inset solid border independently of fill;
+                // keyboard focus below is a separate double outline.
+                if is_selected {
+                    painter.rect_stroke(
+                        cell.shrink(square_size * 0.10),
+                        0.0,
+                        Stroke::new((square_size * 0.045).max(2.0), Color32::BLACK),
+                        StrokeKind::Inside,
+                    );
                 }
                 // Focus marker only while keyboard/accessibility focus is actually
                 // on the board; last move and selection are distinct overlays.
@@ -480,36 +511,33 @@ impl BoardWidget {
                 &grid,
                 Rect::from_center_size(pointer, Vec2::splat(square_size)),
                 piece,
+                false,
             );
         }
         // Coordinate labels are decorative (each cell already has its full
         // coordinate and occupant in the accessible name).
         for col in 0..8_u8 {
             let sq = square_at_display(col, 7, orient);
-            grid.painter().text(
-                rect.left_bottom() + Vec2::new((col as f32 + 0.94) * square_size, -2.0),
+            paint_coordinate(
+                &grid,
+                rect.left_bottom() + Vec2::new((col as f32 + 0.96) * square_size, -2.0),
                 egui::Align2::RIGHT_BOTTOM,
                 char::from(b'a' + sq % 8),
-                egui::FontId::proportional((square_size * 0.18).clamp(8.0, 14.0)),
-                if (sq % 8 + sq / 8).is_multiple_of(2) {
-                    self.palette.coordinate_dark
-                } else {
-                    self.palette.coordinate_light
-                },
+                square_size,
+                (sq % 8 + sq / 8).is_multiple_of(2),
+                self.palette,
             );
         }
         for row in 0..8_u8 {
             let sq = square_at_display(0, row, orient);
-            grid.painter().text(
+            paint_coordinate(
+                &grid,
                 rect.left_top() + Vec2::new(2.0, row as f32 * square_size + 2.0),
                 egui::Align2::LEFT_TOP,
                 char::from(b'1' + sq / 8),
-                egui::FontId::proportional((square_size * 0.18).clamp(8.0, 14.0)),
-                if (sq % 8 + sq / 8).is_multiple_of(2) {
-                    self.palette.coordinate_dark
-                } else {
-                    self.palette.coordinate_light
-                },
+                square_size,
+                (sq % 8 + sq / 8).is_multiple_of(2),
+                self.palette,
             );
         }
         self.show_promotion(ui.ctx(), model);
@@ -567,17 +595,23 @@ impl BoardWidget {
         }
     }
 
-    /// Explicit status node for accepted/rejected actions, not per-frame chatter.
-    pub fn show_status(&self, ui: &mut Ui, model: &BoardModel) {
-        // Side-to-move is authoritative current model state, including host
-        // replay, undo and position replacement, not a stale adapter event.
+    /// The host may measure this exact text before allocating the board.
+    pub fn status_text(&self, model: &BoardModel) -> String {
         let side = if model.side_to_move() == Color::White {
             "White"
         } else {
             "Black"
         };
-        let text = format!("{} • {side} to move", self.status);
-        let response = ui.add(egui::Label::new(&text).sense(Sense::hover()));
+        format!("{} • {side} to move", self.status)
+    }
+    /// Explicit status node for accepted/rejected actions, not per-frame chatter.
+    pub fn show_status(&self, ui: &mut Ui, model: &BoardModel) {
+        // Side-to-move comes from the authoritative current model.
+        let text = self.status_text(model);
+        let response = ui.add(
+            egui::Label::new(egui::RichText::new(&text).size(STATUS_FONT_SIZE).strong())
+                .sense(Sense::hover()),
+        );
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_role(AxRole::Status);
             node.set_label(text.clone());
@@ -605,14 +639,69 @@ pub fn display_hit(p: Pos2, rect: Rect, orientation: Orientation) -> Option<u8> 
 fn square_name(sq: u8) -> String {
     format!("{}{}", char::from(b'A' + sq % 8), char::from(b'1' + sq / 8))
 }
-fn paint_piece(ui: &Ui, rect: Rect, piece: PieceView) {
+fn paint_coordinate(
+    ui: &Ui,
+    anchor: Pos2,
+    align: egui::Align2,
+    label: char,
+    side: f32,
+    dark: bool,
+    palette: Palette,
+) {
+    // Solid corner contrast stays readable over highlights and SVG silhouettes.
+    let (foreground, background) = if dark {
+        (
+            palette.coordinate_dark,
+            if palette.high_contrast {
+                Color32::BLACK
+            } else {
+                Color32::from_rgb(35, 59, 25)
+            },
+        )
+    } else {
+        (palette.coordinate_light, palette.light)
+    };
+    let painter = ui.painter();
+    let galley = painter.layout_no_wrap(
+        label.to_string(),
+        egui::FontId::proportional((side * 0.22).clamp(9.0, 17.0)),
+        foreground,
+    );
+    let rect = align.anchor_size(anchor, galley.size());
+    painter.rect_filled(rect, 0.0, background);
+    painter.galley(rect.min, galley, foreground);
+}
+fn contrast_svg(original: &[u8]) -> Vec<u8> {
+    std::str::from_utf8(original)
+        .expect("original SVG UTF-8")
+        .replace(
+            ".edge{fill:none;stroke:#08090a;",
+            ".edge{fill:none;stroke:#ffffff;",
+        )
+        .replace(
+            ".edge{fill:none;stroke:#111213;",
+            ".edge{fill:none;stroke:#ffffff;",
+        )
+        .into_bytes()
+}
+
+fn paint_piece(ui: &Ui, rect: Rect, piece: PieceView, contrast_outline: bool) {
     macro_rules! asset {
-        ($name:literal) => {
-            (
-                concat!("bytes://gigaboard/", $name),
-                include_bytes!(concat!("../../../assets/pieces/", $name)).as_slice(),
-            )
-        };
+        ($name:literal) => {{
+            const ORIGINAL: &[u8] = include_bytes!(concat!("../../../assets/pieces/", $name));
+            if contrast_outline {
+                // One presentation-only silhouette per original MIT SVG.
+                // Original artwork and license unchanged.
+                static OUTLINED: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+                let bytes = OUTLINED.get_or_init(|| contrast_svg(ORIGINAL));
+                (
+                    concat!("bytes://gigaboard/contrast/", $name),
+                    bytes.as_slice(),
+                )
+            } else {
+                (concat!("bytes://gigaboard/", $name), ORIGINAL)
+            }
+        }};
     }
     let (uri, bytes) = match (piece.color, piece.role) {
         (Color::White, Role::King) => asset!("wK.svg"),
@@ -631,4 +720,49 @@ fn paint_piece(ui: &Ui, rect: Rect, piece: PieceView) {
     egui::Image::from_bytes(uri, bytes)
         .fit_to_exact_size(rect.size())
         .paint_at(ui, rect);
+}
+#[cfg(test)]
+mod presentation_tests {
+    use super::*;
+    #[test]
+    fn contrast_palette_has_true_black_white_tiles() {
+        let p = Palette::high_contrast();
+        assert_eq!(p.light, Color32::WHITE);
+        assert_eq!(p.dark, Color32::BLACK);
+        assert_ne!(p.focus, p.selection);
+        assert!(p.high_contrast);
+        assert!(!Palette::default().high_contrast);
+    }
+    #[test]
+    fn contrast_svg_changes_only_the_original_outline_for_each_piece() {
+        for name in [
+            "wK", "wQ", "wR", "wB", "wN", "wP", "bK", "bQ", "bR", "bB", "bN", "bP",
+        ] {
+            let original = std::fs::read(format!("../../assets/pieces/{name}.svg")).unwrap();
+            let text = std::str::from_utf8(&original).unwrap();
+            let changed = contrast_svg(&original);
+            let changed = std::str::from_utf8(&changed).unwrap();
+            let stroke = if name.starts_with('w') {
+                "#111213"
+            } else {
+                "#08090a"
+            };
+            assert_eq!(
+                text.matches(&format!(".edge{{fill:none;stroke:{stroke};"))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                changed.matches(".edge{fill:none;stroke:#ffffff;").count(),
+                1
+            );
+            assert_eq!(
+                changed.replace(
+                    ".edge{fill:none;stroke:#ffffff;",
+                    &format!(".edge{{fill:none;stroke:{stroke};")
+                ),
+                text
+            );
+        }
+    }
 }

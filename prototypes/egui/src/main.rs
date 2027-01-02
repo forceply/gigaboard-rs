@@ -1,4 +1,4 @@
-use gigaboard_egui_prototype::{BoardWidget, Palette};
+use gigaboard_egui_prototype::{BoardWidget, Palette, STATUS_FONT_SIZE};
 use gigaboard_rs::BoardModel;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -48,25 +48,26 @@ impl Demo {
     }
 }
 
+fn toolbar_button(label: &str) -> egui::Button<'_> {
+    egui::Button::new(label)
+        .min_size(egui::Vec2::splat(44.0))
+        .wrap_mode(egui::TextWrapMode::Extend)
+}
+
 impl eframe::App for Demo {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let mut host_action = None;
         egui::Frame::central_panel(ui.style()).show(ui, |ui| {
             ui.vertical_centered(|ui| {
-                ui.heading("GigaBoard • egui research prototype");
                 ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add_sized([88.0, 44.0], egui::Button::new("Flip board"))
-                        .clicked()
-                    {
+                    // Preserve 44 logical point targets; let labels set width.
+                    ui.spacing_mut().interact_size = egui::Vec2::splat(44.0);
+                    if ui.add(toolbar_button("Flip board")).clicked() {
                         self.model.flip();
                         self.widget.status = format!("{:?} orientation", self.model.orientation());
                         host_action = Some("flip");
                     }
-                    if ui
-                        .add_sized([88.0, 44.0], egui::Button::new("Undo"))
-                        .clicked()
-                    {
+                    if ui.add(toolbar_button("Undo")).clicked() {
                         self.widget.status = if self.model.undo() {
                             "Previous move"
                         } else {
@@ -75,10 +76,7 @@ impl eframe::App for Demo {
                         .into();
                         host_action = Some("undo");
                     }
-                    if ui
-                        .add_sized([88.0, 44.0], egui::Button::new("Redo"))
-                        .clicked()
-                    {
+                    if ui.add(toolbar_button("Redo")).clicked() {
                         self.widget.status = if self.model.redo() {
                             "Next move"
                         } else {
@@ -87,10 +85,7 @@ impl eframe::App for Demo {
                         .into();
                         host_action = Some("redo");
                     }
-                    if ui
-                        .add_sized([88.0, 44.0], egui::Button::new("Reset"))
-                        .clicked()
-                    {
+                    if ui.add(toolbar_button("Reset")).clicked() {
                         self.model = self
                             .start_fen
                             .as_ref()
@@ -103,8 +98,21 @@ impl eframe::App for Demo {
                             self.widget.palette = Palette::high_contrast();
                         }
                     }
+                    let contrast_width = ui
+                        .painter()
+                        .layout_no_wrap(
+                            "High contrast".into(),
+                            egui::TextStyle::Button.resolve(ui.style()),
+                            ui.visuals().text_color(),
+                        )
+                        .size()
+                        .x
+                        + 32.0;
                     if ui
-                        .checkbox(&mut self.high_contrast, "High contrast")
+                        .add_sized(
+                            [contrast_width.max(44.0), 44.0],
+                            egui::Checkbox::new(&mut self.high_contrast, "High contrast"),
+                        )
                         .changed()
                     {
                         self.widget.palette = if self.high_contrast {
@@ -115,14 +123,11 @@ impl eframe::App for Demo {
                         host_action = Some("contrast");
                     }
                     if ui
-                        .add_sized(
-                            [88.0, 44.0],
-                            egui::Button::new(if self.text_scale == 100 {
-                                "200% text"
-                            } else {
-                                "100% text"
-                            }),
-                        )
+                        .add(toolbar_button(if self.text_scale == 100 {
+                            "200% text"
+                        } else {
+                            "100% text"
+                        }))
                         .clicked()
                     {
                         self.text_scale = if self.text_scale == 100 { 200 } else { 100 };
@@ -130,10 +135,26 @@ impl eframe::App for Demo {
                         host_action = Some("scale");
                     }
                 });
+                // Reserve the actual status text instead of a fixed 54-point
+                // footer; allow a second line on narrow windows.
+                let status = ui.painter().layout(
+                    self.widget.status_text(&self.model),
+                    egui::FontId::proportional(STATUS_FONT_SIZE),
+                    ui.visuals().strong_text_color(),
+                    ui.available_width(),
+                );
+                let line = STATUS_FONT_SIZE * 1.25;
+                let reserve = status.size().y.max(
+                    line * if ui.available_width() < 260.0 {
+                        2.0
+                    } else {
+                        1.0
+                    },
+                ) + ui.spacing().item_spacing.y * 2.0;
                 let side = ui
                     .available_width()
-                    .min(ui.available_height() - 54.0)
-                    .clamp(128.0, 700.0);
+                    .min(ui.available_height() - reserve)
+                    .max(32.0);
                 self.widget.show(ui, &mut self.model, side);
                 self.widget.show_status(ui, &self.model);
             });

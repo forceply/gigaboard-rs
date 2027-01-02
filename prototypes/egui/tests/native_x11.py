@@ -214,7 +214,7 @@ def latest(log, predicate):
     return records[-1] if records and predicate(records[-1]) else None
 
 
-def screen(window, path, geometry=None):
+def screen(window, path, geometry=None, contrast=False):
     deadline = time.monotonic()+10
     last = "no visible frame"
     while time.monotonic()<deadline:
@@ -224,7 +224,7 @@ def screen(window, path, geometry=None):
             colors = rgb.getcolors(maxcolors=32)
             checks = []
             if geometry:
-                for sq, expected in (("A3",(118,150,86)),("A4",(238,238,210))):
+                for sq, expected in (("A3",(0,0,0) if contrast else (118,150,86)),("A4",(255,255,255) if contrast else (238,238,210))):
                     x,y,w,h=geometry["cells"][sq]["local"]
                     actual=rgb.getpixel((x+w//2,y+h//2))
                     checks.append(all(abs(a-b)<=15 for a,b in zip(actual,expected)))
@@ -277,6 +277,9 @@ def standard(binary,output,report):
         report["standard_grid"]=initial
         check["standard_status_bounds"]=visible_bounds(app,window,"Board ready • White to move")
         check["standard_control_bounds"]=visible_bounds(app,window,"200% text")
+        check["standard_targets"]={name:visible_bounds(app,window,name)
+                                   for name in ("Flip board","Undo","Redo","Reset","High contrast","200% text")}
+        assert all(w>=42 and h>=42 for _,_,w,h in check["standard_targets"].values())
         assert events(log)[0]["board96_sha256"]==START
         assert grid(app)["E2"][1]=="E2 white pawn"
         screen(window,output/"standard.png",initial)
@@ -327,7 +330,7 @@ def standard(binary,output,report):
         screen(window,output/"flipped.png")
         click(window,named(app,"High contrast",("check box","toggle button")))
         wait(lambda:latest(log,lambda e:e["high_contrast"]),"contrast toggle",child)
-        screen(window,output/"high-contrast.png")
+        screen(window,output/"high-contrast.png",grid_geometry(app,window),contrast=True)
         click(window,named(app,"200% text"))
         wait(lambda:latest(log,lambda e:e["text_scale"]==200),"actual native text scale",child)
         command("xdotool","windowsize","--sync",window,760,850)
@@ -341,8 +344,28 @@ def standard(binary,output,report):
             "actual enlarged visible status",child)
         report["scale_200_grid"]=wait(lambda:grid_geometry(app,window),"200% native board bounds",child)
         assert report["scale_200_grid"]["window_geometry"][2:]==[760,850]
-        screen(window,output/"scale-200.png")
+        # Old exact screenshot board was 469 physical pixels at 760x850.
+        # Require material growth without clipping status, controls or cells.
+        board=report["scale_200_grid"]["cells"]
+        span=max(v["local"][0]+v["local"][2] for v in board.values())-min(v["local"][0] for v in board.values())
+        assert span>=500, ("200% board width",span)
+        check["scale_200_board_width"]=span
+        check["scale_200_targets"]={name:visible_bounds(app,window,name)
+                                    for name in ("Flip board","Undo","Redo","Reset","High contrast","100% text")}
+        assert all(w>=84 and h>=84 for _,_,w,h in check["scale_200_targets"].values())
+        screen(window,output/"scale-200.png",report["scale_200_grid"],contrast=True)
         check["flip_contrast_and_200_geometry"]=True
+        click(window,named(app,"100% text"))
+        wait(lambda:latest(log,lambda e:e["text_scale"]==100),"restore actual text scale",child)
+        command("xdotool","windowsize","--sync",window,360,420)
+        time.sleep(.3)
+        report["narrow_grid"]=wait(lambda:grid_geometry(app,window),"narrow 64-cell board",child)
+        assert report["narrow_grid"]["window_geometry"][2:]==[360,420]
+        check["narrow_targets"]={name:visible_bounds(app,window,name)
+                                 for name in ("Flip board","Undo","Redo","Reset","High contrast","200% text")}
+        assert all(w>=42 and h>=42 for _,_,w,h in check["narrow_targets"].values())
+        visible_bounds(app,window,"Black orientation • Black to move")
+        screen(window,output/"narrow.png",report["narrow_grid"],contrast=True)
     finally:
         stop(child)
 
@@ -351,6 +374,7 @@ def promotion(binary,output,report):
     child,app,window,log=start(binary,output,"promotion","7k/P7/8/8/8/8/8/7K w - - 0 1")
     try:
         before=events(log)[0]["board96_sha256"]
+        initial_geometry=grid_geometry(app,window)["cells"]
         def request():
             a7=grid(app)["A7"][0]
             assert a7.get_component_iface().grab_focus()
@@ -369,6 +393,7 @@ def promotion(binary,output,report):
                             for _,role,name,state in tree(app)),"native modal focus trap",child)
         key("Escape")
         wait(lambda:focus(app)==["A7 white pawn"] and latest(log,lambda e:e["board96_sha256"]==before and e["navigation_active"] and e["selected"] is None),"promotion Escape restores source board focus and exact position",child)
+        assert all(v["local"]==initial_geometry[sq]["local"] for sq,v in grid_geometry(app,window)["cells"].items()), "board geometry changed after modal cancellation"
         request()
         at_click(named(app,"Queen"))
         wait(lambda:grid(app)["A8"][1]=="A8 white queen" and grid(app)["A7"][1]=="A7 empty","explicit promotion",child)

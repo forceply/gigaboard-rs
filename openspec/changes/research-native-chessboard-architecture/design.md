@@ -94,3 +94,24 @@ first-party original SVGs with original MIT license/notice. Native hosted CI
 Linux/Windows/macOS; real Mac VoiceOver and Windows 11 ARM Parallels JAWS only
 with suitable available device and no user foreground interference. Report
 actual platform/AT limits; no publication or production adoption.
+
+## Experimental reference direction (2027-01-02)
+
+Prefer egui/eframe 0.38.1 for the next bounded board-reference visual research
+iteration, not for production framework selection. Actual comparative
+native evidence and limits are recorded in
+`docs/research/2027-01-02-experimental-reference-disposition.md`.
+Retain the independent GPUI adapter and common checked state. An existing GPUI
+host should not embed a second event loop, renderer and accessibility tree as
+a presumed drop-in widget. Preserve original MIT art bytes; the reference
+may derive an in-memory contrasting silhouette solely for presentation.
+
+Reference polish: larger high-contrast labels and visible legal-target
+markers; genuine black/white option with shape-distinct selection and
+keyboard/AT focus; compact naturally sized controls with at least 44 logical
+point hit targets; board maximized within available work area and the actual
+status reservation; centered promotion modal without board resize. Do not
+remove the native semantic names, roving Tab, keyboard/pointer distinction,
+checked model, or authoritative status. This is independent presentation
+work, not an engine change or a production release. Screenshots and native
+geometry checks are required before accepting the revised appearance.
