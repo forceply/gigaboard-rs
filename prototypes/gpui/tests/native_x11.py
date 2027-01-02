@@ -190,6 +190,37 @@ def visible_named_control(app, window, name):
     return [rect.x, rect.y, rect.width, rect.height]
 
 
+def compact_toolbar(app, window, scale, contrast=False):
+    names = ["Reset", "Undo", "Redo", "Flip board",
+             "Standard contrast" if contrast else "High contrast",
+             "100% text" if scale == 200 else "200% text"]
+    bounds = {name: visible_named_control(app, window, name) for name in names}
+    for name, (_x, _y, width, height) in bounds.items():
+        assert width >= 44 * scale / 100 and height >= 44 * scale / 100, (name, bounds)
+    # All three tested viewports have room for six large targets in one row.
+    assert max(rect[1] for rect in bounds.values()) - min(rect[1] for rect in bounds.values()) <= 2, bounds
+    for left, right in zip(bounds.values(), list(bounds.values())[1:]):
+        assert left[0] + left[2] <= right[0] + 1, bounds
+    return bounds
+
+def visible_glyphs(screenshot, controls):
+    # Crop the interior, not border/shadow/hover ring: the visible button
+    # must contain substantially different glyph pixels, not an empty icon.
+    from collections import Counter
+    counts = {}
+    with Image.open(screenshot) as image:
+        rgb = image.convert("RGB")
+        for name, (x, y, w, h) in controls.items():
+            crop = rgb.crop((x + w//4, y + h//4, x + 3*w//4, y + 3*h//4))
+            pixels = list(crop.getdata())
+            background = Counter(pixels).most_common(1)[0][0]
+            distinct = sum(1 for pixel in pixels if
+                           max(abs(a-b) for a,b in zip(pixel,background)) >= 45)
+            assert distinct >= 8, (name, distinct, background)
+            counts[name] = distinct
+    return counts
+
+
 def event_hash(log, name):
     found = [e for e in events(log) if e["event"] == name]
     return found[-1]["board96_sha256"] if found else None
@@ -346,10 +377,12 @@ def standard(binary, output, report):
         checks = report["checks"]
         verify_grid_geometry(app, window, report, "standard_grid")
         checks["standard_fit"] = probe_until(lambda: stable_layout(app, log, 100), "standard fit", child)
-        checks["standard_status_bounds"] = visible_named_control(app, window, "Ready")
+        checks["standard_status_bounds"] = visible_named_control(app, window, "White to move")
         checks["standard_control_bounds"] = visible_named_control(app, window, "200% text")
         assert position(app, "E2", "E2 white pawn") and position(app, "E4", "E4 empty")
+        checks["standard_toolbar"] = compact_toolbar(app, window, 100)
         screen(window, output/"standard.png", initial_grid=report["standard_grid"])
+        checks["standard_glyph_pixels"] = visible_glyphs(output/"standard.png", checks["standard_toolbar"])
         before = probe_until(lambda:event_hash(log, "initial"), "initial board hash", child)
         # Pointer selection must have a selected mark but no permanent
         # keyboard-navigation ring; source is unchanged.
@@ -443,12 +476,14 @@ def standard(binary, output, report):
         command("xdotool","windowsize","--sync",window,760,850)
         time.sleep(.25)
         checks["scale_200_fit"] = probe_until(lambda: stable_layout(app, log, 200), "200% measured fit", child)
-        checks["scale_200_status_bounds"] = visible_named_control(app, window, "Black orientation")
+        checks["scale_200_status_bounds"] = visible_named_control(app, window, "Black orientation · Black to move")
         checks["scale_200_control_bounds"] = visible_named_control(app, window, "100% text")
         assert checks["scale_200_status_bounds"][3] >= 1.5 * checks["standard_status_bounds"][3]
         assert checks["scale_200_control_bounds"][3] >= 1.5 * checks["standard_control_bounds"][3]
         verify_grid_geometry(app,window,report,"scale_200_grid")
+        checks["scale_200_toolbar"] = compact_toolbar(app, window, 200, contrast=True)
         screen(window,output/"scale-200.png")
+        checks["scale_200_glyph_pixels"] = visible_glyphs(output/"scale-200.png", checks["scale_200_toolbar"])
         checks["flip_contrast_and_200_geometry"] = True
         report["standard_final_tree"] = snapshot(app)
         mouse_click(window, button(app, "100% text"))
@@ -457,9 +492,11 @@ def standard(binary, output, report):
         checks["narrow_fit"] = probe_until(lambda: stable_layout(app, log, 100), "narrow measured fit", child)
         g = dict(line.split("=", 1) for line in command("xdotool", "getwindowgeometry", "--shell", window).splitlines() if "=" in line)
         assert int(g["WIDTH"]) == 360 and int(g["HEIGHT"]) == 420, g
-        checks["narrow_status_bounds"] = visible_named_control(app, window, "Black orientation")
+        checks["narrow_status_bounds"] = visible_named_control(app, window, "Black orientation · Black to move")
         verify_grid_geometry(app,window,report,"narrow_grid")
+        checks["narrow_toolbar"] = compact_toolbar(app, window, 100, contrast=True)
         screen(window,output/"narrow.png")
+        checks["narrow_glyph_pixels"] = visible_glyphs(output/"narrow.png", checks["narrow_toolbar"])
     finally:
         stop(child)
 

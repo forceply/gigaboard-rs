@@ -58,46 +58,104 @@ fn visual_square(orientation: Orientation, row: u8, col: u8) -> u8 {
     }
 }
 
-fn high_contrast_svg(original: &[u8]) -> String {
-    // This adapter-only derived variant retains all paths and fills. Increase
-    // light outlines on dark pieces against the black high-contrast squares.
-    // The original shared SVG remains byte-identical and licensed separately.
+// The reviewed independent egui reference uses the same edge-preserving halo.
+// Shared originals remain byte-identical, including their license and line endings.
+const HALO_STYLE: &str =
+    ".halo{fill:none;stroke:#ffffff;stroke-width:9.2;stroke-linejoin:round;stroke-linecap:round}\n";
+fn high_contrast_svg(original: &[u8]) -> Vec<u8> {
     let text = std::str::from_utf8(original).expect("verified project SVG is UTF-8");
-    text.replace(
-        ".edge{fill:none;stroke:#08090a",
-        ".edge{fill:none;stroke:#ffffff",
-    )
+    let style_end = text.find("<style>").expect("embedded SVG style") + "<style>".len();
+    let tail = &text[style_end..];
+    let insertion = style_end
+        + if tail.starts_with("\r\n") {
+            2
+        } else if tail.starts_with('\n') {
+            1
+        } else {
+            0
+        };
+    let (before, after) = text.split_at(insertion);
+    let styled = format!("{before}{HALO_STYLE}{after}");
+    let mut out = String::with_capacity(styled.len() + 1024);
+    for segment in styled.split_inclusive("/>") {
+        if segment.ends_with("class=\"edge\"/>") {
+            let start = segment.rfind('<').expect("embedded edge element");
+            let (prefix, edge) = segment.split_at(start);
+            out.push_str(prefix);
+            out.push_str(&edge.replace("class=\"edge\"", "class=\"halo\""));
+            out.push_str(edge);
+        } else {
+            out.push_str(segment);
+        }
+    }
+    out.into_bytes()
+}
+
+fn piece_device_side(square_side: f32, display_scale: f32) -> i32 {
+    (square_side * 0.91 * display_scale)
+        .round()
+        .clamp(1., 1024.) as i32
 }
 
 struct PieceImages {
+    normal_svg: Vec<ParsedSvg>,
+    contrast_svg: Vec<ParsedSvg>,
+    raster_side: i32,
     normal: Vec<Arc<RenderImage>>,
-    contrast_black: Vec<Arc<RenderImage>>,
+    contrast: Vec<Arc<RenderImage>>,
 }
 impl PieceImages {
-    fn build(cx: &App) -> Self {
-        // GPUI Svg elements are monochrome masks, not suitable for original
-        // multi-color Staunton pieces. Use the toolkit's color SVG renderer
-        // once at generous density and retain the 12+6 immutable bitmaps.
+    fn new(cx: &App) -> Self {
         let renderer = cx.svg_renderer();
-        let load = |data: &[u8]| {
-            renderer
-                .render_single_frame(data, 2.0)
-                .expect("verified bundled SVG rendered successfully")
-        };
-        let normal = PIECES.iter().map(|bytes| load(bytes)).collect();
-        let contrast_black = PIECES[6..]
-            .iter()
-            .map(|bytes| load(high_contrast_svg(bytes).as_bytes()))
-            .collect();
+        let parse = |bytes: &[u8]| renderer.parse_svg(bytes).expect("verified bundled SVG");
         Self {
-            normal,
-            contrast_black,
+            normal_svg: PIECES.iter().map(|bytes| parse(bytes)).collect(),
+            contrast_svg: PIECES
+                .iter()
+                .map(|bytes| parse(&high_contrast_svg(bytes)))
+                .collect(),
+            raster_side: 0,
+            normal: Vec::new(),
+            contrast: Vec::new(),
         }
     }
-    fn get(&self, piece: PieceView, high_contrast: bool) -> Arc<RenderImage> {
+
+    fn ensure(&mut self, side: i32, high_contrast: bool, window: &mut Window, cx: &App) {
+        // The ScaleFactor overload internally multiplies by GPUI's smooth SVG
+        // factor. A fixed oversized bitmap was therefore resampled for every
+        // live square. Render original color vectors to the actual device
+        // extent instead, without touching input, chess state, or SVG source.
+        // Keep at most one raster generation; explicit atlas eviction bounds
+        // resize churn. A drag ghost may still own its single previous image.
+        if self.raster_side != side {
+            for image in self.normal.drain(..).chain(self.contrast.drain(..)) {
+                window
+                    .drop_image(image)
+                    .expect("remove previous board sprite");
+            }
+            self.raster_side = side;
+        }
+        let renderer = cx.svg_renderer();
+        let load = |svg: &ParsedSvg| {
+            let extent = size(DevicePixels(side), DevicePixels(side));
+            let image = renderer
+                .render_parsed(svg, SvgSize::ExactSize(extent))
+                .expect("verified bundled SVG rendered successfully");
+            assert_eq!(image.size(0), extent, "exact native piece raster extent");
+            image
+        };
+        if self.normal.is_empty() {
+            self.normal = self.normal_svg.iter().map(load).collect();
+        }
+        if high_contrast && self.contrast.is_empty() {
+            self.contrast = self.contrast_svg.iter().map(load).collect();
+        }
+    }
+
+    fn get(&self, piece: PieceView, halo: bool) -> Arc<RenderImage> {
         let i = index(piece);
-        if high_contrast && i >= 6 {
-            self.contrast_black[i - 6].clone()
+        if halo {
+            self.contrast[i].clone()
         } else {
             self.normal[i].clone()
         }
@@ -175,7 +233,7 @@ impl NativeBoard {
         let dark = ThemeMode::from(window.appearance()).is_dark();
         Theme::change(ThemeMode::from(window.appearance()), Some(window), cx);
         window.set_window_title("GigaBoard Rust · GPUI prototype");
-        let images = PieceImages::build(cx);
+        let images = PieceImages::new(cx);
         let frame_probe = probe.then(|| FrameProbe::new(&model, started));
         let this = Self {
             audit,
@@ -571,14 +629,15 @@ impl NativeBoard {
             }));
         }
         if let Some(piece) = piece {
-            let image = self.images.get(piece, self.high_contrast);
-            cell = cell.child(img(image.clone()).size(px(side * 0.91)));
+            let image = self.images.get(piece, self.high_contrast && !light);
+            let piece_side = self.images.raster_side as f32 / window.scale_factor();
+            cell = cell.child(img(image.clone()).size(px(piece_side)));
             if piece.color == self.model.side_to_move() && self.pending.is_none() {
                 cell = cell.on_drag(
                     DragOrigin {
                         square,
                         image,
-                        side: side * 0.91,
+                        side: piece_side,
                     },
                     |origin, _, _, cx| cx.new(|_| Ghost(origin.clone())),
                 );
@@ -641,7 +700,16 @@ impl NativeBoard {
         } else {
             0xffffff
         };
-        let coordinate_size = (side * 0.21).clamp(10., 20.);
+        let coordinate_size = (side * 0.22).clamp(11., 22.);
+        // The coordinate remains legible even over a piece or move tint.
+        // Match the high-contrast foreground to an opaque tiny backing.
+        let coordinate_backing = if self.high_contrast {
+            if light { 0xffffff } else { 0x000000 }
+        } else if light {
+            0xeeeed2
+        } else {
+            0x425929
+        };
         if row == 7 {
             cell = cell.child(
                 div()
@@ -651,6 +719,9 @@ impl NativeBoard {
                     .text_size(px(coordinate_size))
                     .font_semibold()
                     .text_color(rgb(coordinate_color))
+                    .bg(rgb(coordinate_backing))
+                    .rounded(px(1.5))
+                    .px(px(1.))
                     .child(coord.chars().next().expect("coordinate letter").to_string()),
             );
         }
@@ -663,6 +734,9 @@ impl NativeBoard {
                     .text_size(px(coordinate_size))
                     .font_semibold()
                     .text_color(rgb(coordinate_color))
+                    .bg(rgb(coordinate_backing))
+                    .rounded(px(1.5))
+                    .px(px(1.))
                     .child(coord.chars().nth(1).expect("coordinate digit").to_string()),
             );
         }
@@ -744,9 +818,42 @@ impl NativeBoard {
 fn scaled_button(id: impl Into<ElementId>, label: &str, factor: f32) -> Button {
     Button::new(id)
         .with_size(gpui_kit::component::Size::Large)
-        .h(px(40. * factor))
+        .h(px(44. * factor))
+        .min_w(px(44. * factor))
         .accessibility_label(label.to_owned())
         .child(div().text_size(px(16. * factor)).child(label.to_owned()))
+}
+
+// Independent vector glyphs in the same compact visual language as our
+// egui reference. The native Button owns keyboard, focus, AX and pointer
+// activation. Icons are presentation only; no second click or focus handler.
+const RESET_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10a9 9 0 1 1 3 8M3 4v6h6"/></svg>"#;
+const UNDO_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 5-6 6 6 6M3 11h11a6 6 0 0 1 6 6"/></svg>"#;
+const REDO_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 5 6 6-6 6M21 11H10a6 6 0 0 0-6 6"/></svg>"#;
+const FLIP_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 20V4M3 9l5-5 5 5M16 4v16M11 15l5 5 5-5"/></svg>"#;
+const CONTRAST_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8.5" fill="none"/><path d="M12 3.5a8.5 8.5 0 0 0 0 17Z" fill="currentColor" stroke="none"/></svg>"#;
+
+fn toolbar_button(id: impl Into<ElementId>, label: &str, factor: f32) -> Button {
+    Button::new(id)
+        .with_size(gpui_kit::component::Size::Large)
+        .w(px(44. * factor))
+        .h(px(44. * factor))
+        .px(px(4. * factor))
+        .py(px(4. * factor))
+        .accessibility_label(label.to_owned())
+        .tooltip(label.to_owned())
+}
+
+fn toolbar_icon(id: impl Into<ElementId>, label: &str, glyph: &[u8], factor: f32) -> Button {
+    toolbar_button(id, label, factor).child(Icon::default().data(glyph).size(px(24. * factor)))
+}
+
+fn status_text(message: &str, side_to_move: &str) -> String {
+    if message == "Ready" {
+        side_to_move.to_owned()
+    } else {
+        format!("{message} · {side_to_move}")
+    }
 }
 
 fn square_side_for_slot(width: u32, height: u32) -> u32 {
@@ -789,6 +896,12 @@ impl Render for NativeBoard {
         // consume space. No guessed rem-scaled vertical reservation.
         let factor = self.scale as f32 / 100.;
         let side = self.board_square_side as f32;
+        self.images.ensure(
+            piece_device_side(side, window.scale_factor()),
+            self.high_contrast,
+            window,
+            cx,
+        );
         let weak = cx.weak_entity();
         let fg = if self.dark { 0xf2f4f7 } else { 0x17202a };
         let bg = if self.dark { 0x12161b } else { 0xf7f8fa };
@@ -802,7 +915,7 @@ impl Render for NativeBoard {
             .items_center()
             .gap(px(6.))
             .child(
-                scaled_button("reset", "Reset", factor)
+                toolbar_icon("reset", "Reset", RESET_ICON, factor)
                     .disabled(blocked)
                     .tab_stop(!blocked)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -818,7 +931,7 @@ impl Render for NativeBoard {
                     })),
             )
             .child(
-                scaled_button("undo", "Undo", factor)
+                toolbar_icon("undo", "Undo", UNDO_ICON, factor)
                     .disabled(blocked)
                     .tab_stop(!blocked)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -832,7 +945,7 @@ impl Render for NativeBoard {
                     })),
             )
             .child(
-                scaled_button("redo", "Redo", factor)
+                toolbar_icon("redo", "Redo", REDO_ICON, factor)
                     .disabled(blocked)
                     .tab_stop(!blocked)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -846,7 +959,7 @@ impl Render for NativeBoard {
                     })),
             )
             .child(
-                scaled_button("flip", "Flip board", factor)
+                toolbar_icon("flip", "Flip board", FLIP_ICON, factor)
                     .disabled(blocked)
                     .tab_stop(!blocked)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -863,13 +976,14 @@ impl Render for NativeBoard {
                     })),
             )
             .child(
-                scaled_button(
+                toolbar_icon(
                     "contrast",
                     if self.high_contrast {
                         "Standard contrast"
                     } else {
                         "High contrast"
                     },
+                    CONTRAST_ICON,
                     factor,
                 )
                 .disabled(blocked)
@@ -880,7 +994,7 @@ impl Render for NativeBoard {
                 })),
             )
             .child(
-                scaled_button(
+                toolbar_button(
                     "text-size",
                     if self.scale == 100 {
                         "200% text"
@@ -888,6 +1002,12 @@ impl Render for NativeBoard {
                         "100% text"
                     },
                     factor,
+                )
+                .child(
+                    div()
+                        .font_semibold()
+                        .text_size(px(13. * factor))
+                        .child(format!("{}%", self.scale)),
                 )
                 .disabled(blocked)
                 .tab_stop(!blocked)
@@ -910,13 +1030,7 @@ impl Render for NativeBoard {
             .items_center()
             .gap(px(8.))
             .child(
-                div()
-                    .font_semibold()
-                    .text_size(px(16. * factor))
-                    .child(side_to_move),
-            )
-            .child(
-                LiveRegion::new("board-status", self.message.clone())
+                LiveRegion::new("board-status", status_text(&self.message, side_to_move))
                     .font_semibold()
                     .text_size(px(16. * factor)),
             );
@@ -1048,17 +1162,48 @@ mod tests {
     }
     #[test]
     fn original_geometry_and_contrast_outline_are_separate() {
-        for svg in PIECES.iter().skip(6) {
-            let original = std::str::from_utf8(svg).unwrap();
-            let changed = high_contrast_svg(svg);
-            assert_ne!(original, changed);
-            assert_eq!(
-                changed.replace(
-                    ".edge{fill:none;stroke:#ffffff",
-                    ".edge{fill:none;stroke:#08090a"
-                ),
-                original
-            );
+        for svg in PIECES {
+            let text = std::str::from_utf8(svg).unwrap();
+            let lf = text.replace("\r\n", "\n");
+            let crlf = lf.replace('\n', "\r\n");
+            for original in [text, lf.as_str(), crlf.as_str()] {
+                let changed = high_contrast_svg(original.as_bytes());
+                let changed = std::str::from_utf8(&changed).unwrap();
+                let edges = original.matches("class=\"edge\"/>").count();
+                assert!(edges > 0);
+                assert_eq!(changed.matches("class=\"edge\"/>").count(), edges);
+                assert_eq!(changed.matches("class=\"halo\"/>").count(), edges);
+                let mut recovered = String::new();
+                for segment in changed.split_inclusive("/>") {
+                    if segment.ends_with("class=\"halo\"/>") {
+                        recovered.push_str(&segment[..segment.rfind('<').unwrap()]);
+                    } else {
+                        recovered.push_str(segment);
+                    }
+                }
+                assert_eq!(recovered.replacen(super::HALO_STYLE, "", 1), original);
+            }
         }
+    }
+
+    #[test]
+    fn device_raster_quantizes_and_stays_bounded() {
+        assert_eq!(super::piece_device_side(80., 1.), 73);
+        assert_eq!(super::piece_device_side(80., 2.), 146);
+        assert_eq!(super::piece_device_side(80., 1.25), 91);
+        assert_eq!(super::piece_device_side(1., 1.), 1);
+        assert_eq!(super::piece_device_side(256., 8.), 1024);
+    }
+
+    #[test]
+    fn live_status_is_single_and_preserves_action() {
+        assert_eq!(
+            super::status_text("Ready", "White to move"),
+            "White to move"
+        );
+        assert_eq!(
+            super::status_text("Illegal move", "Black to move"),
+            "Illegal move · Black to move"
+        );
     }
 }
