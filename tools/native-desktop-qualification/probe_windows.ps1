@@ -5,7 +5,7 @@ param([Parameter(Mandatory=$true)][int] $TargetPid,
       [ValidateSet("observe","move","resize")][string] $Action="observe",
       [int] $A=0, [int] $B=0)
 $ErrorActionPreference = "Stop"
-$report = @{status="blocked"; platform="windows-uia"; pid=$TargetPid; cells=@()}
+$report = @{status="blocked"; platform="windows-uia"; pid=$TargetPid; cells=@(); controls=@()}
 try {
     if ($env:GB_TEST_DISPOSABLE_DESKTOP -ne "1") { throw "Disposable desktop authorization missing" }
     if (-not [Environment]::UserInteractive) { throw "No interactive desktop" }
@@ -63,6 +63,12 @@ public static class NativeObservation {
             if ($v.Name -match '^[A-H][1-8] (empty|(?:white|black) (?:pawn|knight|bishop|rook|queen|king))$') {
                 $r = $v.BoundingRectangle
                 $report.cells += @{name=$v.Name; role=$v.ControlType.ProgrammaticName;
+                    bounds=@($r.X,$r.Y,$r.Width,$r.Height); focused=$v.HasKeyboardFocus;
+                    focusable=$v.IsKeyboardFocusable; enabled=$v.IsEnabled; offscreen=$v.IsOffscreen}
+            }
+            if ($v.Name -in @("Undo","Redo","Flip board","Queen","Rook","Bishop","Knight","Cancel","Choose promotion","200% text","100% text","High contrast","Standard contrast")) {
+                $r = $v.BoundingRectangle
+                $report.controls += @{name=$v.Name; role=$v.ControlType.ProgrammaticName;
                     bounds=@($r.X,$r.Y,$r.Width,$r.Height); focused=$v.HasKeyboardFocus;
                     focusable=$v.IsKeyboardFocusable; enabled=$v.IsEnabled; offscreen=$v.IsOffscreen}
             }

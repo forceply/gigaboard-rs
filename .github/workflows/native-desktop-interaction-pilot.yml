@@ -1,0 +1,150 @@
+name: Native desktop interaction research pilot
+on:
+  push:
+    branches: [research/native-desktop-interaction-pilot]
+    paths: [.github/workflows/native-desktop-interaction-pilot.yml]
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            arch: X64
+            platform: windows-uia
+          - os: macos-15
+            arch: ARM64
+            platform: macos-ax
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      CARGO_BUILD_JOBS: '2'
+      GB_TEST_DISPOSABLE_DESKTOP: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: sources/gpui
+          ref: 67702e91d007efd68d70f973ea27ee291b8edc17
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: sources/egui
+          ref: 858c9c786db9fd3cb1facc0165fadc47bf16cf63
+          persist-credentials: false
+      - name: Native preflight and exact identities
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          [[ "${{ runner.arch }}" == "${{ matrix.arch }}" ]]
+          python -c 'import shutil; assert shutil.disk_usage(".").free >= 5*1024**3'
+          rustup toolchain install 1.100.1 --profile minimal
+          rustc +1.100.1 -Vv > evidence/compiler.txt
+          git rev-parse HEAD > evidence/harness-commit.txt
+          git rev-parse HEAD^{tree} > evidence/harness-tree.txt
+          python -c 'import platform; print(platform.platform(), platform.machine())' > evidence/host.txt
+          python tools/native-desktop-qualification/test_check_board.py
+          python tools/native-desktop-qualification/test_run_pilot.py
+          python tools/native-desktop-qualification/test_interaction.py
+          verify() {
+            local kind="$1" revision="$2" tree="$3" lock="$4"
+            (
+              cd "sources/$kind"
+              [[ "$(git rev-parse HEAD)" == "$revision" && "$(git rev-parse HEAD^{tree})" == "$tree" ]]
+              [[ "$(git hash-object src/lib.rs)" == 7ec1d93c8a3ce60a939cf6c64341bcc2baa61b2a ]]
+              [[ "$(git hash-object "prototypes/$kind/Cargo.lock")" == "$lock" ]]
+              [[ -z "$(git status --porcelain)" ]]
+              printf '%s %s %s %s\n' "$kind" "$revision" "$tree" "$lock"
+            )
+          }
+          verify gpui 67702e91d007efd68d70f973ea27ee291b8edc17 68a34841a373e05c6665c529ca371b64341c84f6 181974767655c8f9be258342fe3ba6b9be113bed > evidence/sources.txt
+          verify egui 858c9c786db9fd3cb1facc0165fadc47bf16cf63 98e387bdb318bc2656a392aac483b690f8b70182 3d9befade0d1a16b16d6ada6fc6cf261ead89dc4 >> evidence/sources.txt
+      - name: Compile or parse native external observer
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.platform }}" == macos-ax ]]; then
+            xcrun swiftc tools/native-desktop-qualification/probe_macos.swift -o "$RUNNER_TEMP/gigaboard-native-ax-observer"
+            xcrun swiftc tools/native-desktop-qualification/input_macos.swift -o "$RUNNER_TEMP/gigaboard-native-ax-input"
+          else
+            powershell.exe -NoProfile -NonInteractive -Command '$errors=$null; $tokens=$null; foreach($path in @("probe_windows.ps1","input_windows.ps1")) { [void][System.Management.Automation.Language.Parser]::ParseFile(("tools/native-desktop-qualification/"+$path),[ref]$tokens,[ref]$errors); if($errors.Count -ne 0){$errors | Out-String | Write-Error; exit 1} }'
+          fi
+      - name: Independent explicit FEN golden fixture
+        run: |
+          set -euo pipefail
+          cp tools/native-desktop-qualification/interaction_oracle.rs sources/gpui/examples/native_interaction_oracle.rs
+          (
+            cd sources/gpui
+            cargo +1.100.1 run --locked --release --example native_interaction_oracle
+          ) > evidence/golden-board96.txt
+          python - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0,"tools/native-desktop-qualification")
+          from run_interaction import golden
+          print(golden(Path("evidence/golden-board96.txt")))
+          PY
+      - name: Sequential exact native builds and actual interaction observations
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          root="$PWD"
+          if [[ "${{ matrix.platform }}" == macos-ax ]]; then
+            observer="$RUNNER_TEMP/gigaboard-native-ax-observer"
+            native_input="$RUNNER_TEMP/gigaboard-native-ax-input"
+            suffix=""
+          else
+            observer="$root/tools/native-desktop-qualification/probe_windows.ps1"
+            native_input="$root/tools/native-desktop-qualification/input_windows.ps1"
+            suffix=".exe"
+          fi
+          for kind in gpui egui; do
+            python -c 'import shutil; assert shutil.disk_usage(".").free >= 5*1024**3'
+            rc=0
+            (
+              cd "sources/$kind/prototypes/$kind"
+              cargo +1.100.1 build --locked --release
+            ) > "evidence/$kind-build.log" 2>&1 || rc=$?
+            printf '%s\n' "$rc" > "evidence/$kind-build-exit.txt"
+            if [[ "$rc" == 0 ]]; then
+              if [[ "$kind" == gpui ]]; then bin=gigaboard-rs-gpui-prototype; else bin=gigaboard-egui-prototype; fi
+              rc=0
+              python tools/native-desktop-qualification/run_interaction.py --golden evidence/golden-board96.txt --input "$native_input" --platform "${{ matrix.platform }}" --toolkit "$kind" --observer "$observer" --binary "sources/$kind/prototypes/$kind/target/release/$bin$suffix" --output "evidence/$kind" || rc=$?
+              printf '%s\n' "$rc" > "evidence/$kind-pilot-exit.txt"
+            fi
+          done
+          python - <<'PY'
+          import json,pathlib,sys
+          outcomes={}
+          for kind in ("gpui","egui"):
+              p=pathlib.Path("evidence")/kind
+              build=int(pathlib.Path(f"evidence/{kind}-build-exit.txt").read_text())
+              if build: outcomes[kind]={"status":"failed","build_exit":build}; continue
+              try:
+                  rc=int(pathlib.Path(f"evidence/{kind}-pilot-exit.txt").read_text())
+                  result=json.loads((p/"interaction-summary.json").read_text())
+                  outcomes[kind]={"status":result["status"],"exit":rc}
+                  if (rc==0)!=(result["status"]=="passed"): outcomes[kind]["status"]="failed"
+              except (OSError,ValueError,KeyError):
+                  outcomes[kind]={"status":"failed","error":"missing native receipt"}
+          print(json.dumps(outcomes,indent=2))
+          pathlib.Path("evidence/desktop-summary.json").write_text(json.dumps(outcomes,indent=2)+"\n")
+          if any(v["status"]!="passed" for v in outcomes.values()): sys.exit(1)
+          PY
+      - name: Retain native evidence only (no executable distribution)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-desktop-interaction-${{ matrix.platform }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14

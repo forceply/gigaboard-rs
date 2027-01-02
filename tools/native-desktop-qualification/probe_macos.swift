@@ -71,6 +71,9 @@ do {
     var queue = [window]
     var visited = 0
     var cells = [[String: Any]]()
+    var controls = [[String: Any]]()
+    let focusedElement = attribute(app,kAXFocusedUIElementAttribute)
+    let controlNames = Set(["Undo","Redo","Flip board","Queen","Rook","Bishop","Knight","Cancel","Choose promotion","200% text","100% text","High contrast","Standard contrast"])
     let pattern = #"^[A-H][1-8] (empty|(?:white|black) (?:pawn|knight|bishop|rook|queen|king))$"#
     while !queue.isEmpty {
         guard visited < 500, queue.count <= 500 else { throw Failure.unavailable("Native AX tree exceeds bound") }
@@ -83,15 +86,23 @@ do {
         let labels = [kAXTitleAttribute,kAXDescriptionAttribute,kAXValueAttribute].compactMap { attribute(element,$0) as? String }
         let matches = Set(labels.filter { $0.range(of: pattern, options: .regularExpression) != nil })
         if matches.count > 1 { throw Failure.unavailable("Conflicting native cell labels") }
+        let focused = (attribute(element,kAXFocusedAttribute) as? Bool ?? false) || (focusedElement.map { CFEqual($0, element) } ?? false)
         if let name = matches.first {
             guard let bounds = rectangle(element) else { throw Failure.unavailable("Native AX cell has no geometry") }
             cells.append(["name":name,"role":attribute(element,kAXRoleAttribute) as? String ?? "",
-                          "bounds":bounds,"focused":attribute(element,kAXFocusedAttribute) as? Bool ?? false])
+                          "bounds":bounds,"focused":focused])
+        }
+        let namedControls = Set(labels.filter { controlNames.contains($0) })
+        if namedControls.count > 1 { throw Failure.unavailable("Conflicting native control labels") }
+        if let name = namedControls.first, let bounds = rectangle(element) {
+            controls.append(["name":name,"role":attribute(element,kAXRoleAttribute) as? String ?? "",
+                             "bounds":bounds,"focused":focused,"enabled":attribute(element,kAXEnabledAttribute) as? Bool ?? false])
         }
         if let children = attribute(element,kAXChildrenAttribute) as? [AXUIElement] { queue.append(contentsOf: children) }
     }
     report["status"] = "observed"
     report["cells"] = cells
+    report["controls"] = controls
     report["node_count"] = visited
     }
 } catch {

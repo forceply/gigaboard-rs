@@ -1,0 +1,58 @@
+"""Synthetic harness controls only: no OS event dispatch."""
+import argparse
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch, Mock
+
+from run_interaction import run, input_command, focus, control, golden, Session, START
+from test_check_board import fixture
+
+
+class InteractionGuards(unittest.TestCase):
+    def test_no_disposable_authorization_no_native_launch(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ",{},clear=True), patch("run_interaction.subprocess.Popen") as launch:
+            args=argparse.Namespace(output=Path(folder)/"out",toolkit="gpui",platform="windows-uia")
+            self.assertEqual(run(args),2)
+            launch.assert_not_called()
+
+    def test_native_control_requires_unique_enabled_button(self):
+        a,_=fixture()
+        c={"name":"Queen","role":"AXButton","enabled":True,"bounds":[1,1,40,40]}
+        a["controls"]=[c]
+        self.assertEqual(control(a,"Queen"),c)
+        a["controls"]=[c,c]
+        self.assertRaises(ValueError,control,a,"Queen")
+        a["controls"]=[dict(c,enabled=False)]
+        self.assertRaises(ValueError,control,a,"Queen")
+
+    def test_actual_focus_not_inferred_from_audit(self):
+        a,_=fixture()
+        a["cells"][12]["focused"]=True
+        self.assertEqual(focus(a),[a["cells"][12]["name"].split()[0]])
+
+    def test_fresh_audit_required(self):
+        s=Session.__new__(Session)
+        a,_=fixture()
+        s.wait=Mock(side_effect=lambda label,predicate: (predicate(a,[{"board96_sha256":START}]),predicate(a,[{"board96_sha256":START},{"board96_sha256":START}])))
+        stale,fresh=s.expect("test",START,{"A1":"empty"},1)
+        self.assertFalse(stale)
+        self.assertTrue(fresh)
+
+    def test_native_command_is_explicit_pid_window_binding(self):
+        result=input_command("windows-uia",Path("input.ps1"),123,"456","drag",xy=(12,34),to=(56,78))
+        self.assertIn("-TargetPid",result);self.assertEqual(result[result.index("-TargetPid")+1],"123")
+        self.assertEqual(result[result.index("-WindowId")+1],"456")
+        self.assertEqual(result[-8:],["-X","12","-Y","34","-ToX","56","-ToY","78"])
+        self.assertEqual(input_command("macos-ax",Path("input"),123,"456","key","Enter"),["input","123","456","key","Enter","0","0","0","0"])
+
+    def test_bad_golden_fails_closed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p=Path(folder)/"golden"
+            p.write_text("start "+"00"*96+"\n")
+            self.assertRaises(ValueError,golden,p)
+
+
+if __name__=="__main__":
+    unittest.main()

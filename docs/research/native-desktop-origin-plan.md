@@ -143,3 +143,52 @@ has no Swift or Windows PowerShell compiler; these native sources are
 uncompiled and must pass the first actual runner step before any
 observation is admitted. Thirteen synthetic controls pass locally for
 geometry, environment authorization, process liveness and blocked state.
+
+## Native interaction successor (source-only; approval pending)
+
+The preceding actual desktop pilot 53252092220 passed both hosted platforms
+with both original toolkit adapters. It measured 64 actual AXCell/DataItem
+names in each of initial, translated and resized windows, with zero measured
+coordinate translation error. Windows per-window DPI was 96; macOS backing
+scale was not measured.
+
+The next dedicated branch/workflow is separate from both completed origin
+branches. It uses the same exact adapters and shared model, native x64
+Windows / ARM macOS, with native PowerShell syntax / Swift compilation gates.
+New source-only test wrappers dispatch real OS keyboard and drag events only
+in an explicitly authorized disposable hosted desktop, after exact owned
+PID/window and native foreground checks; coordinates are independently
+observed native element centers. Windows verifies actual pointer hit HWND
+ownership/ancestry and uses per-monitor V2 physical coordinates, SetCursorPos
+and SendInput. macOS uses standard AX trust and existing post-event
+authorization only, verifies real owned focused window and AX hit-test PID,
+then uses CGEvent. A failed ownership/permission check stops dispatch. Key
+or mouse release cleanup is scoped to an action already pressed. No TCC
+changes, focus-stealing bypass or other desktop activity.
+
+The fixture starts the exact app with --audit; independent external native
+trees and fresh app native-ui-event audit records are jointly required
+for Tab/arrow entry, keyboard e2-e4, one Tab exit/Shift-Tab reentry,
+physical pointer drag d7-d5, undo twice/redo, and flip. The promotion
+fixture separately requires native modal focus after six Tabs, Escape
+returning to source without changing Board96, then explicit Queen
+activation and restored target focus. The independent authored FEN corpus
+is encoded via exact published GigaChess0.6.1, never replayed through either
+adapter: known prior START/e4/queen hashes must match before admitting
+the new d7-d5 and promotion-start golden fixtures. Every native observer
+receipt, input exit/coordinates, and fresh audit step are retained.
+
+This is a bounded second hosted pilot, not a release gate or complete
+accessibility test. It records actual native accessibility focus/state
+readbacks and actual app native-ui-event records; it does not subscribe
+to asynchronous platform AX/UIA event notifications. Those, actual
+keyboard/mouse magnifier behavior and screen-reader listening remain
+separate qualification. No screen capture is attempted in this candidate
+and no screen recording permission is requested; visual screenshot and
+200% OS/native-DPI qualification remain unmeasured. Windows ARM is a
+separate capability lane after the x64/macOS interaction outcome.
+Host permission denial remains blocked, not a toolkit failure or pass.
+Native PowerShell/C#/Swift source cannot be compiled on this Linux review
+host; the actual hosted compile/parse gate is mandatory. Thirteen prior
+geometry/process controls and the new source-only interaction controls
+must not be mistaken for actual native input evidence.
