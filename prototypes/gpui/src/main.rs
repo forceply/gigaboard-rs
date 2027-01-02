@@ -962,12 +962,37 @@ impl Render for NativeBoard {
     }
 }
 
+// Diagnostic-only receipt: observe Tab at the toolkit boundary without
+// consuming it, changing focus, or adding another activation route.
+fn trace_tab(phase: &str, event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
+    if event.keystroke.key != "tab" {
+        return;
+    }
+    let m = event.keystroke.modifiers;
+    println!(
+        "{}",
+        serde_json::json!({
+            "type":"native-focus-probe",
+            "phase":phase,
+            "key":"tab",
+            "shift":m.shift,
+            "control":m.control,
+            "alt":m.alt,
+            "platform":m.platform,
+            "active":window.is_window_active(),
+            "focused":format!("{:?}", window.focused(cx)),
+            "action":event.action.as_ref().map(|action| action.name()),
+        })
+    );
+}
+
 fn main() {
     let started = Instant::now();
     let mut args = std::env::args().skip(1);
     let mut fen = None;
     let mut audit = false;
     let mut probe = false;
+    let mut focus_trace = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--fen" => {
@@ -975,9 +1000,10 @@ fn main() {
                 fen = Some(args.next().expect("--fen needs a single FEN argument"));
             }
             "--audit" => audit = true,
+            "--focus-trace" => focus_trace = true,
             "--frame-probe" => probe = true,
             _ => panic!(
-                "usage: gigaboard-rs-gpui-prototype [--fen '<FEN>'] [--audit] [--frame-probe]"
+                "usage: gigaboard-rs-gpui-prototype [--fen '<FEN>'] [--audit [--focus-trace]] [--frame-probe]"
             ),
         }
     }
@@ -989,10 +1015,21 @@ fn main() {
         !probe || !audit,
         "frame probe must not include diagnostic stdout per action"
     );
+    assert!(
+        !focus_trace
+            || (audit
+                && std::env::var("GB_TEST_DISPOSABLE_DESKTOP").ok().as_deref() == Some("1")
+                && std::env::var("GITHUB_ACTIONS").ok().as_deref() == Some("true")),
+        "focus trace is restricted to explicitly authorized disposable hosted fixtures"
+    );
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            if focus_trace {
+                cx.intercept_keystrokes(|event, window, cx| trace_tab("before", event, window, cx))
+                    .detach();
+            }
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
@@ -1005,6 +1042,12 @@ fn main() {
                 cx.new(|cx| NativeBoard::new(fen, audit, probe, started, window, cx))
             })
             .expect("open native board window");
+            if focus_trace {
+                // Register after the root's unfocused-Tab observer so this
+                // receipt can show its resulting internal focus.
+                cx.observe_keystrokes(|event, window, cx| trace_tab("after", event, window, cx))
+                    .detach();
+            }
         });
 }
 
